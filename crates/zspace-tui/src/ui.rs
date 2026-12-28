@@ -6,7 +6,7 @@ use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, Cell, Clear, Paragraph, Row, Table, Wrap};
 use zspace_core::analysis::{age, bar_cells, human, now};
-use zspace_core::{Breakdown, Category, Danger, Kind, LimitProp};
+use zspace_core::{Breakdown, Category, Danger, Kind, Level, LimitProp};
 
 use crate::app::{App, Modal, Reclaim};
 
@@ -59,7 +59,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     let keys = if app.snaps.is_some() {
         "space mark  a all  x clear  d destroy  c snapshot  ← back  ? help  q quit"
     } else {
-        "↵ open  ← up  s snapshots  c snapshot  p limits  D destroy  o sort  R refresh  ? help  q quit"
+        "↵ open  ← up  s snapshots  w why  c snapshot  p limits  D destroy  o sort  R refresh  ? help  q quit"
     };
     let foot = if app.status.is_empty() {
         keys.to_string()
@@ -211,6 +211,13 @@ fn draw_detail(f: &mut Frame, app: &App, area: Rect) {
     if let Some(v) = p.volsize {
         lines.push(Line::from(format!("volume size {}", human(v))));
     }
+    if let Some(origin) = &p.origin {
+        lines.push(Line::from(format!("clone of {origin}")).yellow());
+    }
+    let blocked = d.snapshots.iter().filter(|s| s.blocked()).count();
+    if blocked > 0 {
+        lines.push(Line::from(format!("{blocked} snapshot(s) cannot be destroyed (holds or clones)")).yellow());
+    }
     if !d.children.is_empty() {
         let r = Breakdown::recursive(d);
         lines.push(Line::from(format!(
@@ -240,7 +247,18 @@ fn draw_snaps(f: &mut Frame, app: &mut App, area: Rect) {
             };
             Row::new(vec![
                 Cell::from(mark).fg(Color::Red),
-                Cell::from(format!("@{}", s.name)),
+                Cell::from(Line::from(vec![
+                    Span::raw(format!("@{}", s.name)),
+                    Span::styled(
+                        match (s.props.userrefs > 0, !s.props.clones.is_empty()) {
+                            (true, true) => "  held, has clone",
+                            (true, false) => "  held",
+                            (false, true) => "  has clone",
+                            (false, false) => "",
+                        },
+                        Style::new().fg(Color::Yellow),
+                    ),
+                ])),
                 Cell::from(age(s.props.creation, t)),
                 Cell::from(human(s.props.used)),
                 Cell::from(human(s.props.written)),
@@ -324,7 +342,37 @@ fn popup(f: &mut Frame, title: &str, text: Text, width: u16, height: u16) {
 fn draw_modal(f: &mut Frame, app: &App) {
     match &app.modal {
         Modal::None => {}
-        Modal::Help => popup(f, "help", Text::from(HELP), 70, 24),
+        Modal::Help => popup(f, "help", Text::from(HELP), 70, 26),
+        Modal::Why { scope, findings } => {
+            let area = f.area();
+            let (width, height) = (area.width.saturating_sub(4).min(120), area.height.saturating_sub(2));
+            let mut lines: Vec<Line> = Vec::new();
+            if findings.is_empty() {
+                lines.push(Line::from("Nothing unusual: all space is plain data."));
+            }
+            // Each finding takes up to three lines; show what fits.
+            for x in findings.iter().take((height.saturating_sub(4) / 3).max(1) as usize) {
+                let size = if x.bytes == 0 { "-".to_string() } else { human(x.bytes) };
+                let head = Line::from(vec![
+                    Span::styled(format!("{size:>7}  "), Style::new().bold()),
+                    Span::styled(x.subject.clone(), Style::new().fg(Color::Cyan)),
+                ]);
+                lines.push(if x.level == Level::Warning { head.red() } else { head });
+                lines.push(Line::from(format!("         {}", x.message)));
+                if let Some(h) = &x.hint {
+                    lines.push(Line::from(format!("         → {h}")).dark_gray());
+                }
+            }
+            lines.push(Line::from(""));
+            lines.push(Line::from("(any key closes; `zspace why` prints the full list)").dark_gray());
+            popup(
+                f,
+                &format!("where did the space go: {scope}"),
+                Text::from(lines),
+                width,
+                height,
+            );
+        }
         Modal::Message(m) => popup(f, "error", Text::from(format!("{m}\n\n(any key)")).red(), 70, 8),
         Modal::Busy(m) => popup(f, "working", Text::from(m.as_str()), 40, 3),
         Modal::Input { title, buffer, .. } => popup(
@@ -365,6 +413,9 @@ fn draw_modal(f: &mut Frame, app: &App) {
                 if let Some(r) = p.reclaim {
                     lines.push(Line::from(format!("  frees {}", human(r))).green());
                 }
+                for b in &p.blockers {
+                    lines.push(Line::from(format!("  zfs will refuse: {b}")).yellow().bold());
+                }
             }
             lines.push(Line::from(""));
             match danger {
@@ -394,6 +445,8 @@ Datasets
   p            set quota/reservation
   D            destroy dataset (preview, type name to confirm)
   R / F5       reload         Tab     next host
+  w            where did the space go: reservations, holds, clones,
+               snapshots, pool overhead for the current level
 Snapshots
   space        mark/unmark    a / x   mark all / clear
   d / Del      destroy marked (or selected) after preview

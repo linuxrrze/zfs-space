@@ -7,7 +7,7 @@
 use serde_json::Value;
 
 use crate::Error;
-use crate::model::{Kind, Pool, Props, Record};
+use crate::model::{Hold, Kind, Owner, Pool, Props, Record};
 
 /// Properties requested from `zpool list`, in `-H` column order.
 pub const POOL_PROPS: &[&str] = &[
@@ -18,6 +18,10 @@ pub const POOL_PROPS: &[&str] = &[
     "fragmentation",
     "capacity",
     "health",
+    "checkpoint",
+    "freeing",
+    "leaked",
+    "dedupratio",
 ];
 
 /// Major version of the JSON layout (`output_version.vers_major`) these parsers know.
@@ -74,6 +78,18 @@ fn set_prop(p: &mut Props, key: &str, raw: &str) -> Result<(), String> {
         "reservation" => p.reservation = num(key, raw)?,
         "refreservation" => p.refreservation = num(key, raw)?,
         "volsize" => p.volsize = if unset(raw) { None } else { Some(num(key, raw)?) },
+        "origin" => p.origin = (!unset(raw)).then(|| raw.to_string()),
+        "clones" => {
+            p.clones = if unset(raw) {
+                Vec::new()
+            } else {
+                raw.split(',').filter(|c| !c.is_empty()).map(String::from).collect()
+            }
+        }
+        "userrefs" => p.userrefs = num(key, raw)?,
+        "logicalreferenced" => p.logicalreferenced = num(key, raw)?,
+        "compression" => p.compression = if unset(raw) { String::new() } else { raw.to_string() },
+        "copies" => p.copies = num(key, raw)?,
         _ => {}
     }
     Ok(())
@@ -83,6 +99,8 @@ fn value_str(v: &Value) -> String {
     match v {
         Value::String(s) => s.clone(),
         Value::Number(n) => n.to_string(),
+        // A list (such as `clones`) in the form the tab-separated output uses.
+        Value::Array(items) => items.iter().map(value_str).collect::<Vec<_>>().join(","),
         other => other.to_string(),
     }
 }
@@ -201,6 +219,19 @@ fn pool_from(name: &str, get: impl Fn(&str) -> Option<String>) -> Result<Pool, E
         _ if size > 0 => (allocated as u128 * 100 / size as u128) as u64,
         _ => 0,
     };
+    let optional = |key: &str| -> Result<u64, Error> {
+        match get(key) {
+            Some(raw) => num(key, &raw).map_err(err),
+            None => Ok(0),
+        }
+    };
+    let dedupratio = match get("dedupratio") {
+        Some(raw) if !unset(&raw) => raw
+            .trim_end_matches('x')
+            .parse()
+            .map_err(|_| err(bad("dedupratio", &raw, "a ratio like 1.00")))?,
+        _ => 1.0,
+    };
     Ok(Pool {
         name: name.to_string(),
         size,
@@ -209,6 +240,10 @@ fn pool_from(name: &str, get: impl Fn(&str) -> Option<String>) -> Result<Pool, E
         fragmentation,
         capacity,
         health: get("health").filter(|h| !unset(h)).unwrap_or_else(|| "UNKNOWN".into()),
+        checkpoint: optional("checkpoint")?,
+        freeing: optional("freeing")?,
+        leaked: optional("leaked")?,
+        dedupratio,
     })
 }
 
@@ -267,6 +302,51 @@ pub fn reclaim(out: &str) -> Option<u64> {
     })
 }
 
+/// `zfs holds -H <snapshots>`: snapshot, tag and time, tab-separated.
+pub fn holds(out: &str) -> Result<Vec<Hold>, Error> {
+    out.lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|line| {
+            let mut f = line.split('\t');
+            match (f.next(), f.next()) {
+                (Some(snapshot), Some(tag)) if snapshot.contains('@') => Ok(Hold {
+                    snapshot: snapshot.to_string(),
+                    tag: tag.to_string(),
+                    when: f.next().unwrap_or_default().trim().to_string(),
+                }),
+                _ => Err(Error::Parse(format!(
+                    "zfs holds: expected snapshot, tag and time separated by tabs, got {:?}",
+                    shorten(line)
+                ))),
+            }
+        })
+        .collect()
+}
+
+/// `zfs userspace -Hp -o type,name,used,quota` (also groupspace and projectspace).
+pub fn owners(out: &str) -> Result<Vec<Owner>, Error> {
+    out.lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|line| {
+            let f: Vec<&str> = line.split('\t').collect();
+            let [kind, name, used, quota] = f[..] else {
+                return Err(Error::Parse(format!(
+                    "zfs userspace: expected 4 tab-separated columns, got {}: {:?}",
+                    f.len(),
+                    shorten(line)
+                )));
+            };
+            let err = |e: String| Error::Parse(format!("zfs userspace: {name}: {e}"));
+            Ok(Owner {
+                kind: kind.to_string(),
+                name: name.to_string(),
+                used: num("used", used).map_err(err)?,
+                quota: num("quota", quota).map_err(err)?,
+            })
+        })
+        .collect()
+}
+
 /// `2.4.1-1ubuntu5.1`, `v2.2.99-1_g123`, `0.8.3` → (major, minor)
 fn version_numbers(v: &str) -> Option<(u32, u32)> {
     let mut it = v.trim_start_matches('v').split(['.', '-', '_']);
@@ -308,7 +388,7 @@ pub fn zfs_version(out: &str) -> Option<(u32, u32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::LIST_PROPS;
+    use crate::model::{BASE_PROPS, LIST_PROPS};
 
     const SYN_TSV: &str = include_str!("../tests/fixtures/synthetic_list.tsv");
     const SYN_JSON: &str = include_str!("../tests/fixtures/synthetic_list.json");
@@ -322,8 +402,8 @@ mod tests {
             list_tsv(SYN_TSV, LIST_PROPS).unwrap()
         );
         assert_eq!(
-            list_json(HOST_JSON, LIST_PROPS).unwrap(),
-            list_tsv(HOST_TSV, LIST_PROPS).unwrap()
+            list_json(HOST_JSON, &LIST_PROPS[..BASE_PROPS]).unwrap(),
+            list_tsv(HOST_TSV, &LIST_PROPS[..BASE_PROPS]).unwrap()
         );
     }
 
@@ -343,7 +423,7 @@ mod tests {
     #[test]
     fn pools_json_and_tsv_agree() {
         let j = pools_json(include_str!("../tests/fixtures/host_pools.json")).unwrap();
-        let t = pools_tsv(include_str!("../tests/fixtures/host_pools.tsv"), POOL_PROPS).unwrap();
+        let t = pools_tsv(include_str!("../tests/fixtures/host_pools.tsv"), &POOL_PROPS[..7]).unwrap();
         assert_eq!(j, t);
         assert_eq!(j.len(), 2);
         assert_eq!(j[0].name, "bpool");
@@ -381,7 +461,7 @@ mod tests {
         );
 
         let e = list_tsv("tank\tfilesystem\t1\n", LIST_PROPS).unwrap_err().to_string();
-        assert!(e.contains("expected 19 tab-separated columns, got 3"), "{e}");
+        assert!(e.contains("expected 25 tab-separated columns, got 3"), "{e}");
 
         let json = SYN_JSON.replacen("\"usedbysnapshots\"", "\"usedbysnaps\"", 1);
         let e = list_json(&json, LIST_PROPS).unwrap_err().to_string();
@@ -423,7 +503,7 @@ mod tests {
     fn json_layout_version_is_checked() {
         let newer = HOST_JSON.replacen("\"vers_major\":0", "\"vers_major\":1", 1);
         assert_ne!(newer, HOST_JSON, "fixture has no output_version");
-        let e = list_json(&newer, LIST_PROPS).unwrap_err().to_string();
+        let e = list_json(&newer, &LIST_PROPS[..BASE_PROPS]).unwrap_err().to_string();
         assert!(e.contains("JSON layout version 1"), "{e}");
     }
 
@@ -432,10 +512,12 @@ mod tests {
         let p = pools_tsv("tank\t1000\t250\t750\n", &["name", "size", "allocated", "free"]).unwrap();
         assert_eq!((p[0].capacity, p[0].fragmentation), (25, None));
         assert_eq!(p[0].health, "UNKNOWN");
-        let p = pools_tsv("tank\t1000\t250\t750\t-\t25%\tDEGRADED\n", POOL_PROPS).unwrap();
+        let p = pools_tsv("tank\t1000\t250\t750\t-\t25%\tDEGRADED\t64\t8\t0\t1.50x\n", POOL_PROPS).unwrap();
         assert_eq!((p[0].capacity, p[0].fragmentation), (25, None));
         assert_eq!(p[0].health, "DEGRADED");
-        let e = pools_tsv("tank\t1.8T\t250\t750\t-\t25\tONLINE\n", POOL_PROPS)
+        assert_eq!((p[0].checkpoint, p[0].freeing, p[0].leaked), (64, 8, 0));
+        assert!((p[0].dedupratio - 1.5).abs() < 1e-9);
+        let e = pools_tsv("tank\t1.8T\t250\t750\t-\t25\tONLINE\t-\t0\t0\t1.00\n", POOL_PROPS)
             .unwrap_err()
             .to_string();
         assert!(

@@ -1,7 +1,7 @@
 //! Plain-text output for the CLI.
 
 use zspace_core::analysis::{age, bar_cells, human, now};
-use zspace_core::{Breakdown, Category, Dataset, Kind, Pool, Preview, SortKey, ZfsSource};
+use zspace_core::{Breakdown, Category, Dataset, Finding, Hold, Kind, Level, Owner, Pool, Preview, SortKey, ZfsSource};
 
 const BAR: usize = 24;
 
@@ -90,6 +90,22 @@ pub fn pools(pools: &[Pool], f: Fmt) {
             p.capacity,
             p.health
         );
+        let mut notes = Vec::new();
+        if p.checkpoint > 0 {
+            notes.push(format!("checkpoint holds {}", f.size(p.checkpoint)));
+        }
+        if p.freeing > 0 {
+            notes.push(format!("{} still being freed", f.size(p.freeing)));
+        }
+        if p.leaked > 0 {
+            notes.push(format!("{} leaked", f.size(p.leaked)));
+        }
+        if p.dedupratio >= 1.05 {
+            notes.push(format!("dedup {:.2}x", p.dedupratio));
+        }
+        if !notes.is_empty() {
+            println!("  └ {}", notes.join(", "));
+        }
     }
 }
 
@@ -122,7 +138,10 @@ pub fn tree(roots: &[Dataset], max_depth: Option<usize>, sort: SortKey, f: Fmt) 
             f.size(b.children),
             f.size(d.props.available),
             f.bar(&b, scale),
-            d.snapshots.len()
+            match &d.props.origin {
+                Some(origin) => format!("{}  clone of {origin}", d.snapshots.len()),
+                None => d.snapshots.len().to_string(),
+            }
         );
         if max.is_some_and(|m| depth >= m) {
             return;
@@ -153,7 +172,7 @@ pub enum SnapSort {
     Written,
 }
 
-pub fn snaps(d: &Dataset, sort: SnapSort, f: Fmt) {
+pub fn snaps(d: &Dataset, holds: &[Hold], sort: SnapSort, f: Fmt) {
     let b = Breakdown::of(d);
     println!(
         "{}: {} in snapshots ({} unique to one snapshot, {} shared by several)",
@@ -163,7 +182,7 @@ pub fn snaps(d: &Dataset, sort: SnapSort, f: Fmt) {
         f.size(b.snap_shared)
     );
     println!(
-        "{:<48} {:>6} {:>8} {:>8} {:>8}",
+        "{:<48} {:>6} {:>8} {:>8} {:>8}  BLOCKED BY",
         "SNAPSHOT", "AGE", "UNIQUE", "WRITTEN", "REFER"
     );
     let mut list: Vec<_> = d.snapshots.iter().collect();
@@ -174,14 +193,33 @@ pub fn snaps(d: &Dataset, sort: SnapSort, f: Fmt) {
     }
     let t = now();
     for s in list {
-        println!(
-            "{:<48} {:>6} {:>8} {:>8} {:>8}",
+        let full = format!("{}@{}", d.name, s.name);
+        let mut blocked = Vec::new();
+        if s.props.userrefs > 0 {
+            let tags: Vec<&str> = holds
+                .iter()
+                .filter(|h| h.snapshot == full)
+                .map(|h| h.tag.as_str())
+                .collect();
+            blocked.push(if tags.is_empty() {
+                format!("{} hold(s)", s.props.userrefs)
+            } else {
+                format!("hold {}", tags.join(","))
+            });
+        }
+        if !s.props.clones.is_empty() {
+            blocked.push(format!("clone {}", s.props.clones.join(",")));
+        }
+        let line = format!(
+            "{:<48} {:>6} {:>8} {:>8} {:>8}  {}",
             format!("@{}", s.name),
             age(s.props.creation, t),
             f.size(s.props.used),
             f.size(s.props.written),
-            f.size(s.props.referenced)
+            f.size(s.props.referenced),
+            blocked.join("; ")
         );
+        println!("{}", line.trim_end());
     }
     let p = &d.props;
     println!(
@@ -201,5 +239,41 @@ pub fn preview(host: &str, p: &Preview, f: Fmt) {
     }
     if let Some(r) = p.reclaim {
         println!("  frees: {}", f.size(r));
+    }
+    for b in &p.blockers {
+        println!("  blocked: {b}");
+    }
+}
+
+/// The `why` report: one line per finding, with what can be done below it.
+pub fn findings(all: &[Finding], limit: usize, f: Fmt) {
+    if all.is_empty() {
+        println!("Nothing unusual: all space is plain data.");
+        return;
+    }
+    println!("{:>8}  {:<36} WHAT", "SIZE", "WHERE");
+    for x in all.iter().take(limit) {
+        let size = if x.bytes == 0 { "-".to_string() } else { f.size(x.bytes) };
+        let mark = if x.level == Level::Warning { "! " } else { "" };
+        println!("{size:>8}  {:<36} {mark}{}", x.subject, x.message);
+        if let Some(h) = &x.hint {
+            println!("{:>8}  {:<36}   → {h}", "", "");
+        }
+    }
+    if all.len() > limit {
+        println!("\n{} more, smaller ones: use --all", all.len() - limit);
+    }
+}
+
+pub fn owners(owners: &[Owner], f: Fmt) {
+    println!("{:<14} {:<24} {:>8} {:>8}", "TYPE", "NAME", "USED", "QUOTA");
+    for o in owners {
+        println!(
+            "{:<14} {:<24} {:>8} {:>8}",
+            o.kind,
+            o.name,
+            f.size(o.used),
+            f.limit(o.quota)
+        );
     }
 }

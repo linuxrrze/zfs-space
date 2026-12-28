@@ -14,6 +14,17 @@ For every dataset, `used` is split into:
 
 Mark any set of snapshots to get the exact space that destroying them together would free (a `zfs destroy -nvp` dry run).
 
+`zspace why` lists what else takes or pins space, warnings first, then largest first:
+
+- **Reservations:** the unused part of a `refreservation` (typically a non-sparse volume) and of a `reservation`.
+- **Snapshots that cannot be destroyed:** those with holds (with their tags) and those that clones depend on. `zfs destroy -n` does not report these, so zspace checks them in every destroy preview and refuses before zfs does.
+- **Snapshot space:** per dataset, and summed per naming scheme (`autosnap_#-#-#_daily`) across datasets.
+- **Pool level:** a checkpoint that keeps deleted data, space still being freed in the background, leaked space, deduplication, and the gap between raw pool size and what datasets can use.
+- **Settings that cost space:** `copies` above 1, and compression turned off.
+- **Limits:** pools at 80% or more, and quotas used to 90% or more.
+
+Clones are marked in `zspace tree`, and `zspace snaps` shows what blocks each snapshot.
+
 ## Usage
 
 ```sh
@@ -21,6 +32,8 @@ zspace pools                          # pools: size, allocation, fragmentation, 
 zspace tree rpool -d 2 --sort snap    # dataset tree with breakdown bars
 zspace snaps tank/home --sort used    # snapshots: unique, written, referenced
 zspace reclaim tank/home@a%c          # bytes freed by destroying a..c (or tank/home@a,b)
+zspace why [DATASET]                  # everything that takes or pins space without being plain data
+zspace users tank/home [--groups]     # space per user, group or project (usually needs --sudo)
 zspace tui                            # interactive ncdu-style terminal UI
 zspace gui [DATASET]                  # desktop GUI with treemap and snapshot timeline
 
@@ -41,7 +54,7 @@ zspace destroy tank/scratch [-r]             # you have to type the dataset name
 
 ### Terminal UI keys
 
-`↵/→` open, `←` up, `s` snapshots, `space` mark, `a`/`x` mark all/none, `d` destroy marked, `c` create snapshot, `p` set quota/reservation, `D` destroy dataset, `o` sort, `R` reload, `Tab` next host, `?` help, `q` quit.
+`↵/→` open, `←` up, `s` snapshots, `w` where did the space go, `space` mark, `a`/`x` mark all/none, `d` destroy marked, `c` create snapshot, `p` set quota/reservation, `D` destroy dataset, `o` sort, `R` reload, `Tab` next host, `?` help, `q` quit.
 
 ## Install
 
@@ -83,7 +96,7 @@ zspace only runs the `zfs` and `zpool` commands and adapts to what it finds on e
 - Output it cannot interpret is an error naming the dataset, property, value and ZFS version. It is never silently shown as 0.
 - A missing `zfs`, an unreachable ssh host and a `sudo` that asks for a password each get their own message.
 
-Tested against real output of OpenZFS 2.4 only; the behaviour with other versions is covered by simulated output in the unit tests.
+Tested against real output of OpenZFS 2.4 only (and that before clones, holds and the pool-level properties were read); the behaviour with other versions is covered by simulated output in the unit tests.
 
 ## Development
 

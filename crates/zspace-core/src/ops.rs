@@ -4,6 +4,7 @@ use serde::Serialize;
 
 use crate::Error;
 use crate::audit;
+use crate::model::{self, Dataset, Snapshot};
 use crate::names;
 use crate::parse;
 use crate::source::{SnapSpec, ZfsSource, argv};
@@ -101,6 +102,9 @@ pub struct Preview {
     pub destroys: Vec<String>,
     /// Bytes freed, when zfs reports it (snapshot destroys).
     pub reclaim: Option<u64>,
+    /// Reasons zfs will refuse the destroy even though its dry run succeeds:
+    /// snapshots with holds or with clones.
+    pub blockers: Vec<String>,
 }
 
 impl Op {
@@ -234,8 +238,79 @@ impl Op {
                 .map(String::from)
                 .collect();
             p.reclaim = parse::reclaim(&out);
+            p.blockers = self.blockers(src);
         }
         Ok(p)
+    }
+
+    /// Holds and clones that make zfs refuse this destroy. Its dry run does not
+    /// report them. Best effort: when the listing fails, nothing is reported.
+    fn blockers(&self, src: &ZfsSource) -> Vec<String> {
+        let dataset = self.dataset();
+        let Ok(roots) = src.tree(Some(dataset)) else {
+            return Vec::new();
+        };
+        let Some(d) = model::find(&roots, dataset) else {
+            return Vec::new();
+        };
+        let (recursive, names): (bool, Option<Vec<&str>>) = match self {
+            Op::SnapDestroy { snaps, recursive, .. } => (
+                *recursive,
+                Some(snaps.resolve(d).iter().map(|s| s.name.as_str()).collect()),
+            ),
+            Op::DatasetDestroy { recursive, .. } => (*recursive, None),
+            _ => return Vec::new(),
+        };
+        let mut scope: Vec<&Dataset> = Vec::new();
+        if recursive {
+            d.walk(&mut |x, _| scope.push(x));
+        } else {
+            scope.push(d);
+        }
+        // Every snapshot that would go away, with its dataset.
+        let doomed: Vec<(&Dataset, &Snapshot)> = scope
+            .iter()
+            .flat_map(|x| x.snapshots.iter().map(move |s| (*x, s)))
+            .filter(|(_, s)| names.as_ref().is_none_or(|n| n.contains(&s.name.as_str())))
+            .collect();
+        let inside = |name: &str| name == dataset || name.starts_with(&format!("{dataset}/"));
+        let whole_subtree = matches!(self, Op::DatasetDestroy { recursive: true, .. });
+        let mut out = Vec::new();
+        for (ds, s) in doomed {
+            let full = format!("{}@{}", ds.name, s.name);
+            if s.props.userrefs > 0 {
+                let tags = src
+                    .holds(&ds.name, std::slice::from_ref(&s.name))
+                    .map(|h| h.into_iter().map(|h| h.tag).collect::<Vec<_>>())
+                    .unwrap_or_default();
+                out.push(if tags.is_empty() {
+                    format!(
+                        "{full} has {} hold(s); release them with `zfs release <tag> {full}`",
+                        s.props.userrefs
+                    )
+                } else {
+                    format!(
+                        "{full} is held by {}; release with `zfs release <tag> {full}`",
+                        tags.join(", ")
+                    )
+                });
+            }
+            // Clones inside a recursively destroyed subtree go away with it.
+            let clones: Vec<&str> = s
+                .props
+                .clones
+                .iter()
+                .map(String::as_str)
+                .filter(|c| !(whole_subtree && inside(c)))
+                .collect();
+            if !clones.is_empty() {
+                out.push(format!(
+                    "{full} is the origin of {}; destroy that clone first or `zfs promote` it",
+                    clones.join(", ")
+                ));
+            }
+        }
+        out
     }
 
     /// Perform the change (with sudo if configured) and record it in the audit log.
@@ -352,5 +427,69 @@ mod tests {
             .validate()
             .is_err()
         );
+    }
+
+    const POND: &str = include_str!("../tests/fixtures/findings_list.tsv");
+
+    fn pond() -> Arc<MockExec> {
+        Arc::new(
+            MockExec::new()
+                .on(&["zfs", "version"], "zfs-2.1.5\n")
+                .on(&["zfs", "destroy"], "destroy\tx\nreclaim\t1\n")
+                .on(
+                    &["zfs", "holds"],
+                    "pond/home@autosnap_2026-01-01_daily\tkeep\tMon Dec 28 2026\n",
+                )
+                .on(&["zfs", "list"], POND),
+        )
+    }
+
+    #[test]
+    fn preview_reports_holds_and_clones_as_blockers() {
+        let mock = pond();
+        let op = Op::SnapDestroy {
+            dataset: "pond/home".into(),
+            snaps: SnapSpec::parse("autosnap_2026-01-01_daily%autosnap_2026-01-03_daily").unwrap(),
+            recursive: false,
+        };
+        let p = op.preview(&src(&mock)).unwrap();
+        assert_eq!(p.blockers.len(), 2, "{:?}", p.blockers);
+        assert!(p.blockers[0].contains("is held by keep"), "{:?}", p.blockers);
+        assert!(p.blockers[1].contains("origin of pond/restore"), "{:?}", p.blockers);
+
+        let free = Op::SnapDestroy {
+            dataset: "pond/home".into(),
+            snaps: SnapSpec::parse("before-upgrade").unwrap(),
+            recursive: false,
+        };
+        assert!(free.preview(&src(&mock)).unwrap().blockers.is_empty());
+    }
+
+    #[test]
+    fn clone_inside_a_recursive_destroy_is_no_blocker() {
+        let mock = pond();
+        let home = Op::DatasetDestroy {
+            dataset: "pond/home".into(),
+            recursive: true,
+        };
+        // pond/restore lives outside pond/home, so the clone blocks; so does the hold.
+        assert_eq!(home.preview(&src(&mock)).unwrap().blockers.len(), 2);
+    }
+
+    #[test]
+    fn ranges_resolve_in_creation_order() {
+        let roots = crate::model::build_tree(crate::parse::list_tsv(POND, crate::model::LIST_PROPS).unwrap());
+        let home = crate::model::find(&roots, "pond/home").unwrap();
+        let names = |spec: &str| -> Vec<String> {
+            let spec = SnapSpec::parse(spec).unwrap();
+            spec.resolve(home).iter().map(|s| s.name.clone()).collect()
+        };
+        assert_eq!(names("%autosnap_2026-01-02_daily").len(), 2);
+        assert_eq!(
+            names("autosnap_2026-01-03_daily%"),
+            ["autosnap_2026-01-03_daily", "before-upgrade"]
+        );
+        assert_eq!(names("before-upgrade,nope"), ["before-upgrade"]);
+        assert!(names("before-upgrade%autosnap_2026-01-01_daily").is_empty());
     }
 }

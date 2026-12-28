@@ -4,6 +4,7 @@
 pub mod analysis;
 pub mod audit;
 pub mod exec;
+pub mod findings;
 pub mod model;
 pub mod names;
 pub mod ops;
@@ -11,9 +12,10 @@ pub mod parse;
 pub mod source;
 
 pub use analysis::{Breakdown, Category, SortKey};
-pub use model::{Dataset, Kind, Pool, Snapshot};
+pub use findings::{Finding, FindingKind, Level, findings};
+pub use model::{Dataset, Hold, Kind, Owner, Pool, Snapshot};
 pub use ops::{Danger, LimitProp, Op, Preview};
-pub use source::{SnapSpec, ZfsSource};
+pub use source::{OwnerKind, SnapSpec, ZfsSource};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

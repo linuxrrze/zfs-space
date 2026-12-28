@@ -2,7 +2,7 @@
 
 use crate::Error;
 use crate::exec::{Executor, LocalExec, SshExec};
-use crate::model::{Dataset, LIST_PROPS, Pool, build_tree};
+use crate::model::{Dataset, Hold, LIST_PROPS, Owner, Pool, build_tree};
 use crate::names;
 use crate::parse;
 use std::sync::Mutex;
@@ -46,11 +46,50 @@ impl SnapSpec {
         }
     }
 
+    /// The snapshots of `d` this spec names. A range covers everything between
+    /// its ends in creation order; an empty end means the oldest or newest.
+    pub fn resolve<'a>(&self, d: &'a Dataset) -> Vec<&'a crate::model::Snapshot> {
+        match self {
+            SnapSpec::List(names) => d.snapshots.iter().filter(|s| names.contains(&s.name)).collect(),
+            SnapSpec::Range { from, to } => {
+                let pos = |name: &str, default: usize| {
+                    if name.is_empty() {
+                        Some(default)
+                    } else {
+                        d.snapshots.iter().position(|s| s.name == name)
+                    }
+                };
+                match (pos(from, 0), pos(to, d.snapshots.len().saturating_sub(1))) {
+                    (Some(a), Some(b)) if a <= b => d.snapshots.iter().skip(a).take(b - a + 1).collect(),
+                    _ => Vec::new(),
+                }
+            }
+        }
+    }
+
     /// `ds@a,b` or `ds@a%b`
     pub fn target(&self, dataset: &str) -> String {
         match self {
             SnapSpec::List(v) => format!("{dataset}@{}", v.join(",")),
             SnapSpec::Range { from, to } => format!("{dataset}@{from}%{to}"),
+        }
+    }
+}
+
+/// Whose space `ZfsSource::owners` reports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OwnerKind {
+    User,
+    Group,
+    Project,
+}
+
+impl OwnerKind {
+    fn command(self) -> &'static str {
+        match self {
+            OwnerKind::User => "userspace",
+            OwnerKind::Group => "groupspace",
+            OwnerKind::Project => "projectspace",
         }
     }
 }
@@ -234,10 +273,7 @@ impl ZfsSource {
             if tool == "zfs" {
                 a.extend(["-t", "filesystem,volume,snapshot"]);
             }
-            // `zpool list -j` prints every default property; the column list is only needed for -H.
-            if tool == "zfs" || !json {
-                a.extend(["-o", &col_arg]);
-            }
+            a.extend(["-o", &col_arg]);
             a.extend(tail);
             let err = match self.exec.run_ok(&argv(&a), false) {
                 Ok(out) => return Ok((out, cols, json)),
@@ -302,6 +338,32 @@ impl ZfsSource {
                 Err(e) => return Err(e),
             }
         }
+    }
+
+    /// The holds on these snapshots of one dataset, with their tags.
+    pub fn holds(&self, dataset: &str, snaps: &[String]) -> Result<Vec<Hold>, Error> {
+        names::validate_dataset(dataset)?;
+        if snaps.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut a = argv(&["zfs", "holds", "-H"]);
+        for s in snaps {
+            names::validate_snapname(s)?;
+            a.push(format!("{dataset}@{s}"));
+        }
+        let out = self.dry_run(&a)?;
+        parse::holds(&out).map_err(|e| self.explain(e))
+    }
+
+    /// Space charged to each user, group or project of one filesystem. Reading
+    /// this usually needs root or a `zfs allow` delegation.
+    pub fn owners(&self, dataset: &str, by: OwnerKind) -> Result<Vec<Owner>, Error> {
+        names::validate_dataset(dataset)?;
+        let a = argv(&["zfs", by.command(), "-Hp", "-o", "type,name,used,quota", dataset]);
+        let out = self.dry_run(&a)?;
+        let mut owners = parse::owners(&out).map_err(|e| self.explain(e))?;
+        owners.sort_by(|a, b| b.used.cmp(&a.used).then_with(|| a.name.cmp(&b.name)));
+        Ok(owners)
     }
 
     /// Run a read-only dry run; retry with sudo when plain access is denied.
@@ -538,7 +600,7 @@ mod tests {
             .on(&["zfs", "list"], "tank\tfilesystem\tgarbage\n");
         let e = ZfsSource::new(Box::new(mock)).tree(None).unwrap_err().to_string();
         assert!(
-            e.contains("expected 19 tab-separated columns") && e.contains("zfs-2.1.5-1 on mock"),
+            e.contains("expected 25 tab-separated columns") && e.contains("zfs-2.1.5-1 on mock"),
             "{e}"
         );
     }
@@ -567,5 +629,38 @@ mod tests {
         let src = ZfsSource::new(Box::new(mock));
         assert_eq!(src.tree(None).unwrap()[0].children.len(), 2);
         assert!(src.take_warnings().is_empty());
+    }
+
+    #[test]
+    fn holds_and_owners() {
+        let mock = Arc::new(
+            MockExec::new()
+                .on(&["zfs", "version"], "zfs-2.4.1\n")
+                .on(
+                    &["zfs", "holds"],
+                    "tank/home@s1\tkeep\tMon Dec 28 10:00 2026\ntank/home@s1\tsyncoid\tMon Dec 28 11:00 2026\n",
+                )
+                .on(
+                    &["zfs", "userspace"],
+                    "POSIX User\troot\t1024\t0\nPOSIX User\talice\t4096\t8192\n",
+                ),
+        );
+        let src = ZfsSource::new(Box::new(mock.clone()));
+        let holds = src.holds("tank/home", &["s1".into(), "s2".into()]).unwrap();
+        assert_eq!(holds.len(), 2);
+        assert_eq!(
+            (holds[1].tag.as_str(), holds[1].snapshot.as_str()),
+            ("syncoid", "tank/home@s1")
+        );
+        assert_eq!(
+            mock.calls()[1].0,
+            argv(&["zfs", "holds", "-H", "tank/home@s1", "tank/home@s2"])
+        );
+        assert!(src.holds("tank/home", &[]).unwrap().is_empty());
+        assert!(src.holds("tank/home", &["a;b".into()]).is_err());
+
+        let owners = src.owners("tank/home", OwnerKind::User).unwrap();
+        assert_eq!(owners[0].name, "alice", "largest first");
+        assert_eq!((owners[0].used, owners[0].quota, owners[1].quota), (4096, 8192, 0));
     }
 }

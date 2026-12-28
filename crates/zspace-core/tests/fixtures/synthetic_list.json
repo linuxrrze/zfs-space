@@ -136,6 +136,48 @@
       "type": "NONE",
       "data": "-"
      }
+    },
+    "origin": {
+     "value": "-",
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "clones": {
+     "value": "-",
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "userrefs": {
+     "value": "-",
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "logicalreferenced": {
+     "value": 1073741824,
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "compression": {
+     "value": "lz4",
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "copies": {
+     "value": 1,
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
     }
    }
   },
@@ -266,6 +308,48 @@
     },
     "volsize": {
      "value": "-",
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "origin": {
+     "value": "-",
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "clones": {
+     "value": "-",
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "userrefs": {
+     "value": "-",
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "logicalreferenced": {
+     "value": 10737418240,
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "compression": {
+     "value": "lz4",
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "copies": {
+     "value": 1,
      "source": {
       "type": "NONE",
       "data": "-"
@@ -401,6 +485,48 @@
      }
     },
     "volsize": {
+     "value": "-",
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "origin": {
+     "value": "-",
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "clones": {
+     "value": "-",
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "userrefs": {
+     "value": 0,
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "logicalreferenced": {
+     "value": 8589934592,
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "compression": {
+     "value": "-",
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "copies": {
      "value": "-",
      "source": {
       "type": "NONE",
@@ -542,6 +668,48 @@
       "type": "NONE",
       "data": "-"
      }
+    },
+    "origin": {
+     "value": "-",
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "clones": {
+     "value": "-",
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "userrefs": {
+     "value": 0,
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "logicalreferenced": {
+     "value": 9663676416,
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "compression": {
+     "value": "-",
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "copies": {
+     "value": "-",
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
     }
    }
   },
@@ -678,6 +846,48 @@
       "type": "NONE",
       "data": "-"
      }
+    },
+    "origin": {
+     "value": "-",
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "clones": {
+     "value": "-",
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "userrefs": {
+     "value": 0,
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "logicalreferenced": {
+     "value": 10737418240,
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "compression": {
+     "value": "-",
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "copies": {
+     "value": "-",
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
     }
    }
   },
@@ -808,6 +1018,48 @@
     },
     "volsize": {
      "value": 8589934592,
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "origin": {
+     "value": "-",
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "clones": {
+     "value": "-",
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "userrefs": {
+     "value": "-",
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "logicalreferenced": {
+     "value": 2147483648,
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "compression": {
+     "value": "lz4",
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "copies": {
+     "value": 1,
      "source": {
       "type": "NONE",
       "data": "-"

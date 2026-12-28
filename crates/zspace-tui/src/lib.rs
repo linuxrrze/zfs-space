@@ -42,14 +42,22 @@ mod tests {
     const FIX: &str = "../zspace-core/tests/fixtures";
 
     fn app() -> app::App {
+        app_with(
+            "synthetic_list.tsv",
+            "tank\t107374182400\t24964497408\t82409684992\t3\t23\tONLINE\t-\t0\t0\t1.00\n",
+        )
+    }
+
+    fn app_with(list: &str, pools: &str) -> app::App {
         let fixture = |f: &str| std::fs::read_to_string(format!("{FIX}/{f}")).unwrap();
         let mock = MockExec::new()
             .on(&["zfs", "version"], "zfs-2.1.5-1\n")
+            .on(&["zpool", "list"], pools)
+            .on(&["zfs", "list"], &fixture(list))
             .on(
-                &["zpool", "list"],
-                "tank\t107374182400\t24964497408\t82409684992\t3\t23\tONLINE\n",
+                &["zfs", "holds"],
+                "pond/home@autosnap_2026-01-01_daily\tkeep\tMon Dec 28 2026\n",
             )
-            .on(&["zfs", "list"], &fixture("synthetic_list.tsv"))
             .on(
                 &["zfs", "destroy", "-nvp"],
                 "destroy\ttank/home@s1\nreclaim\t1610612736\n",
@@ -109,5 +117,41 @@ mod tests {
         assert!(s.contains("y = apply"), "{s}");
         key(&mut app, KeyCode::Esc);
         println!("{}", screen(&mut app));
+    }
+
+    #[test]
+    fn why_popup_blocked_snapshots_and_refused_destroy() {
+        const G: u64 = 1 << 30;
+        let pools = format!(
+            "pond\t{}\t{}\t{}\t12\t85\tONLINE\t{}\t0\t0\t1.00\n",
+            600 * G,
+            510 * G,
+            90 * G,
+            5 * G
+        );
+        let mut app = app_with("findings_list.tsv", &pools);
+        key(&mut app, KeyCode::Char('w'));
+        let s = screen(&mut app);
+        assert!(s.contains("where did the space go"), "{s}");
+        assert!(s.contains("pool is 85% full"), "{s}");
+        assert!(s.contains("83.0G is reserved for this volume"), "{s}");
+        assert!(s.contains("checkpoint holds 5.00G"), "{s}");
+        key(&mut app, KeyCode::Esc);
+
+        // pond -> home is the second largest child after vm.
+        key(&mut app, KeyCode::Enter);
+        key(&mut app, KeyCode::Down);
+        let s = screen(&mut app);
+        assert!(s.contains("2 snapshot(s) cannot be destroyed"), "{s}");
+        key(&mut app, KeyCode::Char('s'));
+        let s = screen(&mut app);
+        assert!(s.contains("_daily  held") && s.contains("_daily  has clone"), "{s}");
+
+        // Destroying the held snapshot: the preview says zfs will refuse.
+        key(&mut app, KeyCode::Char('d'));
+        let msg = app.rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        app.handle_msg(msg);
+        let s = screen(&mut app);
+        assert!(s.contains("zfs will refuse") && s.contains("held by keep"), "{s}");
     }
 }

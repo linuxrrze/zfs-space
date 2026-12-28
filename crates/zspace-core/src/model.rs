@@ -46,6 +46,17 @@ pub struct Props {
     pub reservation: u64,
     pub refreservation: u64,
     pub volsize: Option<u64>,
+    /// Snapshot this dataset was cloned from.
+    pub origin: Option<String>,
+    /// Datasets cloned from this snapshot; it cannot be destroyed while they exist.
+    pub clones: Vec<String>,
+    /// Number of holds on this snapshot; it cannot be destroyed while there are any.
+    pub userrefs: u64,
+    pub logicalreferenced: u64,
+    /// Compression setting (`off`, `lz4`, ...); empty when unknown.
+    pub compression: String,
+    /// Copies kept of every block; 0 when unknown.
+    pub copies: u64,
 }
 
 /// Properties requested from `zfs list`, in the column order of the `-H` output.
@@ -69,7 +80,17 @@ pub const LIST_PROPS: &[&str] = &[
     "reservation",
     "refreservation",
     "volsize",
+    "origin",
+    "clones",
+    "userrefs",
+    "logicalreferenced",
+    "compression",
+    "copies",
 ];
+
+/// The first properties of `LIST_PROPS`: what zspace asked for before it looked at
+/// clones, holds and compression. Fixtures captured back then have only these.
+pub const BASE_PROPS: usize = 19;
 
 /// One row of `zfs list`, before it is put into a tree.
 #[derive(Debug, Clone, PartialEq)]
@@ -84,6 +105,34 @@ pub struct Snapshot {
     /// Part after the `@`.
     pub name: String,
     pub props: Props,
+}
+
+impl Snapshot {
+    /// Why `zfs destroy` would refuse this snapshot, if it would.
+    pub fn blocked(&self) -> bool {
+        self.props.userrefs > 0 || !self.props.clones.is_empty()
+    }
+}
+
+/// One hold on a snapshot (`zfs holds`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Hold {
+    /// Full snapshot name, `dataset@snap`.
+    pub snapshot: String,
+    pub tag: String,
+    /// Time the hold was placed, as zfs prints it.
+    pub when: String,
+}
+
+/// Space charged to one user, group or project (`zfs userspace` and friends).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Owner {
+    /// `POSIX User`, `POSIX Group`, ... as zfs prints it.
+    pub kind: String,
+    pub name: String,
+    pub used: u64,
+    /// 0 when there is no quota.
+    pub quota: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -134,6 +183,12 @@ pub struct Pool {
     pub fragmentation: Option<u64>,
     pub capacity: u64,
     pub health: String,
+    /// Space a pool checkpoint keeps from being freed.
+    pub checkpoint: u64,
+    /// Space of destroyed datasets and snapshots that is still being freed in the background.
+    pub freeing: u64,
+    pub leaked: u64,
+    pub dedupratio: f64,
 }
 
 /// Find a dataset by name in a forest of roots.

@@ -7,7 +7,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::widgets::TableState;
 use zspace_core::analysis::{now, utc_stamp};
-use zspace_core::{Danger, Dataset, LimitProp, Op, Pool, Preview, SnapSpec, SortKey, ZfsSource, model};
+use zspace_core::{Danger, Dataset, Finding, LimitProp, Op, Pool, Preview, SnapSpec, SortKey, ZfsSource, model};
 
 pub struct HostData {
     pub pools: Vec<Pool>,
@@ -43,6 +43,11 @@ pub enum Modal {
     None,
     Help,
     Message(String),
+    /// The "where did the space go" report for the current level.
+    Why {
+        scope: String,
+        findings: Vec<Finding>,
+    },
     Busy(String),
     Input {
         title: String,
@@ -133,6 +138,24 @@ impl App {
             .map_err(|e: zspace_core::Error| e.to_string());
             let _ = tx.send(Msg::Loaded { host, result });
         });
+    }
+
+    /// Findings for the dataset whose children are listed, or for the whole host at the top.
+    fn why(&self) -> Modal {
+        match self.parent() {
+            Some(p) => {
+                // Pool-level findings belong to the pool's root dataset only.
+                let pools: Vec<Pool> = self.pools().iter().filter(|x| x.name == p.name).cloned().collect();
+                Modal::Why {
+                    scope: p.name.clone(),
+                    findings: zspace_core::findings(&pools, std::slice::from_ref(p)),
+                }
+            }
+            None => Modal::Why {
+                scope: self.sources[self.host].host(),
+                findings: zspace_core::findings(self.pools(), self.roots()),
+            },
+        }
     }
 
     pub fn roots(&self) -> &[Dataset] {
@@ -255,7 +278,7 @@ impl App {
                 self.modal = Modal::Busy(s);
                 return;
             }
-            Modal::Help | Modal::Message(_) => return,
+            Modal::Help | Modal::Message(_) | Modal::Why { .. } => return,
             Modal::Input {
                 title,
                 mut buffer,
@@ -354,6 +377,7 @@ impl App {
         match key.code {
             KeyCode::Char('q') => self.quit = true,
             KeyCode::Char('?') => self.modal = Modal::Help,
+            KeyCode::Char('w') => self.modal = self.why(),
             KeyCode::F(5) | KeyCode::Char('R') => {
                 self.load(self.host);
                 self.status = "refreshing…".into();

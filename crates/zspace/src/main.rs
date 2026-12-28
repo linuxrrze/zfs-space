@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
-use zspace_core::{Danger, LimitProp, Op, SnapSpec, SortKey, ZfsSource, model, names};
+use zspace_core::{Danger, LimitProp, Op, OwnerKind, SnapSpec, SortKey, ZfsSource, findings, model, names};
 
 /// Explore and manage ZFS space usage: datasets, snapshots, reservations.
 #[derive(Parser)]
@@ -75,6 +75,25 @@ enum Cmd {
         dataset: String,
         #[arg(short, long, value_enum, default_value = "age")]
         sort: print::SnapSort,
+    },
+    /// Where did the space go? Snapshots, reservations, holds, clones, pool overhead and
+    /// more, warnings first, then largest first.
+    Why {
+        /// Look only at this dataset and its descendants (default: everything).
+        dataset: Option<String>,
+        /// Show every finding instead of the 30 largest.
+        #[arg(short, long)]
+        all: bool,
+    },
+    /// Space used per user of one filesystem (usually needs root or --sudo).
+    Users {
+        dataset: String,
+        /// Per group instead of per user.
+        #[arg(short, long, conflicts_with = "projects")]
+        groups: bool,
+        /// Per project instead of per user.
+        #[arg(short = 'P', long)]
+        projects: bool,
     },
     /// Exact space freed by destroying snapshots: `fs@a,b,c` or `fs@first%last`.
     Reclaim { spec: String },
@@ -226,8 +245,51 @@ fn run(cli: Cli) -> Result<()> {
                         &serde_json::json!({ "host": src.host(), "dataset": ds.name, "snapshots": ds.snapshots }),
                     )?;
                 } else {
+                    // Only ask for the tags when there are holds at all.
+                    let held: Vec<String> = ds
+                        .snapshots
+                        .iter()
+                        .filter(|s| s.props.userrefs > 0)
+                        .map(|s| s.name.clone())
+                        .collect();
+                    let holds = src.holds(dataset, &held).unwrap_or_default();
                     print::host_header(&cli.hosts, &src);
-                    print::snaps(ds, *sort, fmt);
+                    print::snaps(ds, &holds, *sort, fmt);
+                }
+            }
+        }
+        Cmd::Why { dataset, all } => {
+            for src in connect(&cli)? {
+                let roots = src.tree(dataset.as_deref())?;
+                // Pool-level findings only for pools whose root dataset is being looked at.
+                let mut pools = src.pools()?;
+                pools.retain(|p| roots.iter().any(|r| r.name == p.name));
+                let found = findings(&pools, &roots);
+                if cli.json {
+                    print::json(&serde_json::json!({ "host": src.host(), "findings": found }))?;
+                } else {
+                    print::host_header(&cli.hosts, &src);
+                    print::findings(&found, if *all { usize::MAX } else { 30 }, fmt);
+                }
+            }
+        }
+        Cmd::Users {
+            dataset,
+            groups,
+            projects,
+        } => {
+            let by = match (groups, projects) {
+                (true, _) => OwnerKind::Group,
+                (_, true) => OwnerKind::Project,
+                _ => OwnerKind::User,
+            };
+            for src in connect(&cli)? {
+                let owners = src.owners(dataset, by)?;
+                if cli.json {
+                    print::json(&serde_json::json!({ "host": src.host(), "dataset": dataset, "owners": owners }))?;
+                } else {
+                    print::host_header(&cli.hosts, &src);
+                    print::owners(&owners, fmt);
                 }
             }
         }
@@ -326,10 +388,15 @@ fn change(src: &ZfsSource, ops: &[Op], confirm: &Confirm, force: bool, fmt: prin
         names::validate_dataset(op.dataset())?;
     }
     let mut danger = Danger::Normal;
+    let mut blocked = false;
     for op in ops {
         let p = op.preview(src)?;
         print::preview(&src.host(), &p, fmt);
         danger = danger.max(op.danger());
+        blocked |= !p.blockers.is_empty();
+    }
+    if blocked && !confirm.dry_run {
+        bail!("zfs would refuse this (see \"blocked\" above); nothing changed");
     }
     if confirm.dry_run {
         println!("dry run: nothing changed");

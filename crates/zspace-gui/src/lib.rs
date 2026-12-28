@@ -9,7 +9,8 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use eframe::egui::{self, Align2, Color32, FontId, Id, Rect, RichText, Sense, Stroke, StrokeKind, pos2, vec2};
 use zspace_core::analysis::{age, human, now, utc_stamp};
 use zspace_core::{
-    Breakdown, Category, Danger, Dataset, Kind, LimitProp, Op, Pool, Preview, SnapSpec, SortKey, ZfsSource, model,
+    Breakdown, Category, Danger, Dataset, Finding, Kind, Level, LimitProp, Op, Pool, Preview, SnapSpec, SortKey,
+    ZfsSource, model,
 };
 
 /// `sudo` applies to hosts added from the GUI; `focus` is the dataset to open first.
@@ -83,6 +84,7 @@ enum Dialog {
 enum Tab {
     Details,
     Snapshots,
+    Why,
 }
 
 enum Reclaim {
@@ -619,6 +621,12 @@ impl GuiApp {
             ui.centered_and_justified(|ui| ui.weak("Select a dataset (click a tile; double-click to open it)"));
             return;
         };
+        // Pool-level findings belong to the pool's root dataset only.
+        let pools: Vec<Pool> = self.data[self.host]
+            .as_ref()
+            .map(|h| h.pools.iter().filter(|p| p.name == d.name).cloned().collect())
+            .unwrap_or_default();
+        let found = zspace_core::findings(&pools, std::slice::from_ref(&d));
         ui.horizontal(|ui| {
             ui.heading(&d.name);
             ui.selectable_value(&mut self.tab, Tab::Details, "Details");
@@ -627,12 +635,46 @@ impl GuiApp {
                 Tab::Snapshots,
                 format!("Snapshots ({})", d.snapshots.len()),
             );
+            ui.selectable_value(
+                &mut self.tab,
+                Tab::Why,
+                format!("Where did the space go ({})", found.len()),
+            );
         });
         ui.separator();
         match self.tab {
             Tab::Details => self.details(ui, &d),
             Tab::Snapshots => self.snapshots(ui, &d),
+            Tab::Why => Self::why(ui, &found),
         }
+    }
+
+    /// Everything in this dataset and below that takes or pins space without being plain data.
+    fn why(ui: &mut egui::Ui, found: &[Finding]) {
+        if found.is_empty() {
+            ui.weak("Nothing unusual: all space here is plain data.");
+            return;
+        }
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            egui::Grid::new("why").num_columns(3).striped(true).show(ui, |ui| {
+                for x in found {
+                    let size = if x.bytes == 0 { "-".to_string() } else { human(x.bytes) };
+                    ui.label(RichText::new(size).strong());
+                    ui.label(&x.subject);
+                    ui.vertical(|ui| {
+                        if x.level == Level::Warning {
+                            ui.label(RichText::new(&x.message).color(Color32::RED));
+                        } else {
+                            ui.label(&x.message);
+                        }
+                        if let Some(h) = &x.hint {
+                            ui.weak(format!("→ {h}"));
+                        }
+                    });
+                    ui.end_row();
+                }
+            });
+        });
     }
 
     fn details(&mut self, ui: &mut egui::Ui, d: &Dataset) {
@@ -674,6 +716,16 @@ impl GuiApp {
             ));
             if let Some(v) = p.volsize {
                 ui.label(format!("volume size {}", human(v)));
+            }
+            if !p.compression.is_empty() {
+                ui.label(format!(
+                    "compression setting {}   copies {}",
+                    p.compression,
+                    p.copies.max(1)
+                ));
+            }
+            if let Some(origin) = &p.origin {
+                ui.label(RichText::new(format!("clone of {origin}")).color(Color32::YELLOW));
             }
             if !d.children.is_empty() {
                 let r = Breakdown::recursive(d);
@@ -799,7 +851,17 @@ impl GuiApp {
                         }
                         changed = true;
                     }
-                    ui.label(format!("@{}", s.name));
+                    ui.horizontal(|ui| {
+                        ui.label(format!("@{}", s.name));
+                        if s.props.userrefs > 0 {
+                            ui.label(RichText::new("held").color(Color32::YELLOW))
+                                .on_hover_text("Has a hold: zfs refuses to destroy it until `zfs release`.");
+                        }
+                        if !s.props.clones.is_empty() {
+                            ui.label(RichText::new("has clone").color(Color32::YELLOW))
+                                .on_hover_text(format!("Origin of {}", s.props.clones.join(", ")));
+                        }
+                    });
                     ui.label(age(s.props.creation, t));
                     ui.label(human(s.props.used));
                     ui.label(human(s.props.written));
@@ -914,6 +976,9 @@ impl GuiApp {
                             });
                         if let Some(r) = p.reclaim {
                             ui.label(RichText::new(format!("frees {}", human(r))).color(Color32::GREEN));
+                        }
+                        for b in &p.blockers {
+                            ui.label(RichText::new(format!("zfs will refuse: {b}")).color(Color32::YELLOW));
                         }
                         ui.separator();
                     }
