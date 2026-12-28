@@ -5,6 +5,8 @@ use crate::exec::{Executor, LocalExec, SshExec};
 use crate::model::{Dataset, LIST_PROPS, Pool, build_tree};
 use crate::names;
 use crate::parse;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Which snapshots of one dataset to look at or destroy.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,27 +55,78 @@ impl SnapSpec {
     }
 }
 
-/// One host's ZFS, with output format chosen from its version.
+/// Properties without which a listing is useless; if zfs rejects one, zspace gives up.
+const ESSENTIAL: &[&str] = &["name", "type", "used", "size", "allocated", "free"];
+
+/// One host's ZFS. The output format is chosen from the version and adapted when
+/// the tools turn out to behave differently: JSON falls back to tab-separated
+/// output, and properties an older zfs does not know are left out.
 pub struct ZfsSource {
     exec: Box<dyn Executor>,
-    json: bool,
-    version: Option<(u32, u32)>,
+    json: AtomicBool,
+    versions: parse::Versions,
+    /// Properties the host's tools rejected, as `zfs:written` / `zpool:fragmentation`.
+    unsupported: Mutex<Vec<String>>,
+    /// (message, already handed out)
+    warnings: Mutex<Vec<(String, bool)>>,
 }
 
 pub fn argv(parts: &[&str]) -> Vec<String> {
     parts.iter().map(|s| s.to_string()).collect()
 }
 
+/// The property name from zfs's `bad property list: invalid property 'x'`.
+fn invalid_property(stderr: &str) -> Option<&str> {
+    let rest = stderr.split_once("invalid property '")?.1;
+    Some(rest.split_once('\'')?.0)
+}
+
+/// Whether zfs rejected the command line itself (an option it does not know).
+fn is_usage_error(stderr: &str) -> bool {
+    let low = stderr.to_ascii_lowercase();
+    ["invalid option", "unrecognized option", "illegal option", "usage:"]
+        .iter()
+        .any(|p| low.contains(p))
+}
+
 impl ZfsSource {
     /// Detect the ZFS version; JSON output is used from OpenZFS 2.3 on.
+    ///
+    /// This never fails: when `zfs version` cannot run, the first real query
+    /// reports why (zfs missing, host unreachable, ...).
     pub fn new(exec: Box<dyn Executor>) -> ZfsSource {
-        let version = exec
-            .run(&argv(&["zfs", "version"]), false)
-            .ok()
-            .filter(|o| o.status == 0)
-            .and_then(|o| parse::zfs_version(&o.stdout));
-        let json = version.is_some_and(|v| v >= (2, 3));
-        ZfsSource { exec, json, version }
+        // `zfs version` exits non-zero when the kernel module is not loaded but
+        // still prints the tools' version, so the exit status is not checked.
+        let probe = exec.run(&argv(&["zfs", "version"]), false).ok();
+        let versions = probe
+            .as_ref()
+            .map(|o| parse::zfs_versions(&o.stdout))
+            .unwrap_or_default();
+        let json = versions.userland.is_some_and(|v| v >= (2, 3));
+        let src = ZfsSource {
+            exec,
+            json: AtomicBool::new(json),
+            versions,
+            unsupported: Mutex::default(),
+            warnings: Mutex::default(),
+        };
+        let v = &src.versions;
+        if let (Some(user), Some(kmod)) = (v.userland, v.kmod)
+            && user != kmod
+        {
+            src.warn(format!(
+                "the zfs tools and the kernel module have different versions ({}); output may be incomplete until \
+                 the module is reloaded or the host is rebooted",
+                v.text
+            ));
+        }
+        if let Some(o) = probe.filter(|o| o.status == 0 && v.userland.is_none()) {
+            src.warn(format!(
+                "cannot read the zfs version from {:?}; assuming an old version",
+                o.stdout.lines().next().unwrap_or_default()
+            ));
+        }
+        src
     }
 
     /// Local host, or `[user@]host` over ssh.
@@ -92,50 +145,163 @@ impl ZfsSource {
         self.exec.host()
     }
 
+    /// Version of the command-line tools, when `zfs version` reported one.
     pub fn version(&self) -> Option<(u32, u32)> {
-        self.version
+        self.versions.userland
     }
 
     pub fn uses_json(&self) -> bool {
-        self.json
+        self.json.load(Ordering::Relaxed)
     }
 
     pub fn exec(&self) -> &dyn Executor {
         self.exec.as_ref()
     }
 
-    pub fn pools(&self) -> Result<Vec<Pool>, Error> {
-        if self.json {
-            let out = self.exec.run_ok(&argv(&["zpool", "list", "-j", "--json-int"]), false)?;
-            parse::pools_json(&out)
+    /// Notes about degraded operation (version mismatch, fallbacks, properties
+    /// left out) collected since the last call. Each is reported once.
+    pub fn take_warnings(&self) -> Vec<String> {
+        let mut w = self.warnings.lock().unwrap();
+        let pending = w.iter().filter(|(_, shown)| !shown).map(|(m, _)| m.clone()).collect();
+        w.iter_mut().for_each(|(_, shown)| *shown = true);
+        pending
+    }
+
+    fn warn(&self, msg: String) {
+        let msg = format!("{}: {msg}", self.host());
+        let mut w = self.warnings.lock().unwrap();
+        if !w.iter().any(|(m, _)| *m == msg) {
+            w.push((msg, false));
+        }
+    }
+
+    /// "zfs 2.4.1 on host", for error messages.
+    fn describe(&self) -> String {
+        if self.versions.text.is_empty() {
+            format!("unknown zfs version on {}", self.host())
         } else {
-            let cols = parse::POOL_PROPS.join(",");
-            let out = self.exec.run_ok(&argv(&["zpool", "list", "-Hp", "-o", &cols]), false)?;
-            parse::pools_tsv(&out)
+            format!("{} on {}", self.versions.text, self.host())
+        }
+    }
+
+    fn json_off(&self, tool: &str, why: &str) {
+        self.json.store(false, Ordering::Relaxed);
+        self.warn(format!(
+            "`{tool} list` JSON output is not usable ({why}); using tab-separated output instead"
+        ));
+    }
+
+    /// Add what we know about the host's zfs to a parse error, since the cause
+    /// is most likely an output format zspace has not seen.
+    fn explain(&self, e: Error) -> Error {
+        match e {
+            Error::Parse(msg) => Error::Parse(format!(
+                "{msg} [{}; this version's output may not be supported by zspace {}]",
+                self.describe(),
+                env!("CARGO_PKG_VERSION")
+            )),
+            other => other,
+        }
+    }
+
+    /// Run `<tool> list` and return its output with the columns that were asked
+    /// for and whether it is JSON. Adapts to the host's tools: a property they
+    /// reject is dropped (unless essential), and a rejected JSON option switches
+    /// to tab-separated output. Both are remembered and reported as warnings.
+    fn list(
+        &self,
+        tool: &str,
+        props: &[&'static str],
+        tail: &[&str],
+    ) -> Result<(String, Vec<&'static str>, bool), Error> {
+        loop {
+            let cols: Vec<&'static str> = {
+                let unsupported = self.unsupported.lock().unwrap();
+                props
+                    .iter()
+                    .copied()
+                    .filter(|p| !unsupported.contains(&format!("{tool}:{p}")))
+                    .collect()
+            };
+            let json = self.uses_json();
+            let col_arg = cols.join(",");
+            let mut a = vec![tool, "list"];
+            if json {
+                a.extend(["-j", "--json-int"]);
+            } else {
+                a.push("-Hp");
+            }
+            if tool == "zfs" {
+                a.extend(["-t", "filesystem,volume,snapshot"]);
+            }
+            // `zpool list -j` prints every default property; the column list is only needed for -H.
+            if tool == "zfs" || !json {
+                a.extend(["-o", &col_arg]);
+            }
+            a.extend(tail);
+            let err = match self.exec.run_ok(&argv(&a), false) {
+                Ok(out) => return Ok((out, cols, json)),
+                Err(e) => e,
+            };
+            let Error::Command { stderr, .. } = &err else {
+                return Err(err);
+            };
+            if let Some(prop) = invalid_property(stderr).filter(|p| cols.contains(p)) {
+                if ESSENTIAL.contains(&prop) {
+                    return Err(Error::Incompatible(format!(
+                        "`{tool} list` does not know the property {prop:?}, which zspace cannot work without ({})",
+                        self.describe()
+                    )));
+                }
+                self.unsupported.lock().unwrap().push(format!("{tool}:{prop}"));
+                self.warn(format!(
+                    "`{tool} list` does not know the property {prop:?} ({}); it is shown as 0",
+                    self.describe()
+                ));
+            } else if json && is_usage_error(stderr) {
+                self.json_off(tool, "the options -j --json-int were rejected");
+            } else {
+                return Err(err);
+            }
+        }
+    }
+
+    pub fn pools(&self) -> Result<Vec<Pool>, Error> {
+        loop {
+            let (out, cols, json) = self.list("zpool", parse::POOL_PROPS, &[])?;
+            if !json {
+                return parse::pools_tsv(&out, &cols).map_err(|e| self.explain(e));
+            }
+            match parse::pools_json(&out) {
+                Ok(pools) => return Ok(pools),
+                Err(Error::Parse(why)) => self.json_off("zpool", &why),
+                Err(e) => return Err(e),
+            }
         }
     }
 
     /// All datasets and snapshots below `root` (or everything), as trees.
     pub fn tree(&self, root: Option<&str>) -> Result<Vec<Dataset>, Error> {
-        let cols = LIST_PROPS.join(",");
-        let mut a = vec!["zfs", "list"];
-        if self.json {
-            a.extend(["-j", "--json-int"]);
-        } else {
-            a.push("-Hp");
-        }
-        a.extend(["-t", "filesystem,volume,snapshot", "-o", &cols]);
-        if let Some(r) = root {
-            names::validate_dataset(r)?;
-            a.extend(["-r", r]);
-        }
-        let out = self.exec.run_ok(&argv(&a), false)?;
-        let records = if self.json {
-            parse::list_json(&out)?
-        } else {
-            parse::list_tsv(&out)?
+        let tail: Vec<&str> = match root {
+            Some(r) => {
+                names::validate_dataset(r)?;
+                vec!["-r", r]
+            }
+            None => Vec::new(),
         };
-        Ok(build_tree(records))
+        loop {
+            let (out, cols, json) = self.list("zfs", LIST_PROPS, &tail)?;
+            if !json {
+                return parse::list_tsv(&out, &cols)
+                    .map(build_tree)
+                    .map_err(|e| self.explain(e));
+            }
+            match parse::list_json(&out, &cols) {
+                Ok(records) => return Ok(build_tree(records)),
+                Err(Error::Parse(why)) => self.json_off("zfs", &why),
+                Err(e) => return Err(e),
+            }
+        }
     }
 
     /// Run a read-only dry run; retry with sudo when plain access is denied.
@@ -151,7 +317,12 @@ impl ZfsSource {
         names::validate_dataset(dataset)?;
         snaps.validate()?;
         let out = self.dry_run(&argv(&["zfs", "destroy", "-nvp", &snaps.target(dataset)]))?;
-        parse::reclaim(&out).ok_or_else(|| Error::Parse("no reclaim line in zfs destroy -nvp output".into()))
+        parse::reclaim(&out).ok_or_else(|| {
+            self.explain(Error::Parse(format!(
+                "`zfs destroy -nvp` printed no \"reclaim\" line; its output was {:?}",
+                out.lines().take(3).collect::<Vec<_>>().join(" | ")
+            )))
+        })
     }
 }
 
@@ -209,5 +380,192 @@ mod tests {
         assert_eq!(SnapSpec::parse("%b").unwrap().target("t"), "t@%b");
         assert!(SnapSpec::parse("a;b").is_err());
         assert!(SnapSpec::parse("a,,b").is_err());
+    }
+
+    const SYN_TSV: &str = include_str!("../tests/fixtures/synthetic_list.tsv");
+    const SYN_JSON: &str = include_str!("../tests/fixtures/synthetic_list.json");
+
+    fn list_calls(mock: &MockExec) -> Vec<String> {
+        mock.calls()
+            .iter()
+            .filter(|(a, _)| a[1] == "list")
+            .map(|(a, _)| a.join(" "))
+            .collect()
+    }
+
+    #[test]
+    fn json_rejected_falls_back_to_tsv_and_stays_there() {
+        let mock = Arc::new(
+            MockExec::new()
+                .on(&["zfs", "version"], "zfs-2.4.1-1\nzfs-kmod-2.4.1-1\n")
+                .fail(
+                    &["zfs", "list", "-j"],
+                    None,
+                    2,
+                    "invalid option 'j'\nusage:\n\tlist ...\n",
+                )
+                .on(&["zfs", "list", "-Hp"], SYN_TSV),
+        );
+        let src = ZfsSource::new(Box::new(mock.clone()));
+        assert!(src.uses_json());
+        assert_eq!(src.tree(None).unwrap()[0].name, "tank");
+        assert!(!src.uses_json());
+        let w = src.take_warnings();
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(w[0].contains("tab-separated"), "{w:?}");
+        assert!(src.take_warnings().is_empty(), "warnings are reported once");
+        src.tree(None).unwrap();
+        let calls = list_calls(&mock);
+        assert_eq!(calls.len(), 3, "second listing must not try JSON again: {calls:?}");
+        assert!(calls[2].starts_with("zfs list -Hp"));
+    }
+
+    #[test]
+    fn unusable_json_falls_back_to_tsv() {
+        let mock = Arc::new(
+            MockExec::new()
+                .on(&["zfs", "version"], "zfs-2.9.0\n")
+                .on(
+                    &["zfs", "list", "-j"],
+                    r#"{"output_version":{"vers_major":3},"datasets":{}}"#,
+                )
+                .on(&["zfs", "list", "-Hp"], SYN_TSV),
+        );
+        let src = ZfsSource::new(Box::new(mock.clone()));
+        assert_eq!(src.tree(None).unwrap()[0].children.len(), 2);
+        let w = src.take_warnings();
+        assert!(w[0].contains("JSON layout version 3"), "{w:?}");
+    }
+
+    #[test]
+    fn unknown_property_is_dropped_and_reported() {
+        let written = LIST_PROPS.iter().position(|p| *p == "written").unwrap();
+        let without: String = SYN_TSV
+            .lines()
+            .map(|l| {
+                let mut f: Vec<&str> = l.split('\t').collect();
+                f.remove(written);
+                f.join("\t") + "\n"
+            })
+            .collect();
+        let mock = Arc::new(
+            MockExec::new()
+                .on(&["zfs", "version"], "zfs-0.6.5.11-1\n")
+                .fail(
+                    &["zfs", "list"],
+                    Some(",written,"),
+                    2,
+                    "bad property list: invalid property 'written'\nusage:\n",
+                )
+                .on(&["zfs", "list"], &without),
+        );
+        let src = ZfsSource::new(Box::new(mock.clone()));
+        let roots = src.tree(None).unwrap();
+        let home = model_find(&roots, "tank/home");
+        assert_eq!(home.props.written, 0);
+        assert_eq!(home.props.usedbysnapshots, 4294967296);
+        assert_eq!(home.snapshots.len(), 3);
+        let w = src.take_warnings();
+        assert!(w[0].contains("\"written\"") && w[0].contains("zfs-0.6.5.11-1"), "{w:?}");
+        src.tree(None).unwrap();
+        assert_eq!(list_calls(&mock).len(), 3, "the property is not asked for again");
+    }
+
+    fn model_find<'a>(roots: &'a [Dataset], name: &str) -> &'a Dataset {
+        crate::model::find(roots, name).unwrap()
+    }
+
+    #[test]
+    fn essential_property_missing_is_incompatible() {
+        let mock = MockExec::new().on(&["zfs", "version"], "zfs-0.6.0\n").fail(
+            &["zfs", "list"],
+            None,
+            2,
+            "bad property list: invalid property 'used'\n",
+        );
+        let e = ZfsSource::new(Box::new(mock)).tree(None).unwrap_err();
+        assert!(matches!(e, Error::Incompatible(_)), "{e}");
+        assert!(e.to_string().contains("zfs-0.6.0"), "{e}");
+    }
+
+    #[test]
+    fn version_mismatch_and_unreadable_version_warn() {
+        let src = ZfsSource::new(Box::new(
+            MockExec::new().on(&["zfs", "version"], "zfs-2.4.1-1\nzfs-kmod-2.2.6-1\n"),
+        ));
+        let w = src.take_warnings();
+        assert!(
+            w[0].contains("different versions") && w[0].contains("zfs-kmod-2.2.6-1"),
+            "{w:?}"
+        );
+
+        let src = ZfsSource::new(Box::new(MockExec::new().on(&["zfs", "version"], "ZFS Storage 9\n")));
+        assert!(!src.uses_json());
+        assert!(src.take_warnings()[0].contains("cannot read the zfs version"));
+
+        // Same version, or no `zfs version` command at all (before 0.8): nothing to say.
+        let src = ZfsSource::new(Box::new(
+            MockExec::new().on(&["zfs", "version"], "zfs-2.4.1-1\nzfs-kmod-2.4.1-1\n"),
+        ));
+        assert!(src.take_warnings().is_empty());
+        let src = ZfsSource::new(Box::new(MockExec::new().fail(
+            &["zfs", "version"],
+            None,
+            2,
+            "unrecognized command 'version'\n",
+        )));
+        assert!(src.take_warnings().is_empty() && !src.uses_json());
+    }
+
+    #[test]
+    fn other_failures_pass_through_unchanged() {
+        let mock = MockExec::new().on(&["zfs", "version"], "zfs-2.4.1\n").fail(
+            &["zfs", "list"],
+            None,
+            1,
+            "cannot open 'tank/nope': dataset does not exist\n",
+        );
+        let src = ZfsSource::new(Box::new(mock));
+        let e = src.tree(Some("tank/nope")).unwrap_err().to_string();
+        assert!(e.contains("dataset does not exist"), "{e}");
+        assert!(src.uses_json() && src.take_warnings().is_empty());
+    }
+
+    #[test]
+    fn tsv_parse_error_names_the_zfs_version() {
+        let mock = MockExec::new()
+            .on(&["zfs", "version"], "zfs-2.1.5-1\n")
+            .on(&["zfs", "list"], "tank\tfilesystem\tgarbage\n");
+        let e = ZfsSource::new(Box::new(mock)).tree(None).unwrap_err().to_string();
+        assert!(
+            e.contains("expected 19 tab-separated columns") && e.contains("zfs-2.1.5-1 on mock"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn missing_reclaim_line_shows_what_zfs_printed() {
+        let mock = MockExec::new()
+            .on(&["zfs", "version"], "zfs-2.4.1\n")
+            .on(&["zfs", "destroy"], "would destroy tank/home@s1\n");
+        let src = ZfsSource::new(Box::new(mock));
+        let e = src
+            .reclaim("tank/home", &SnapSpec::parse("s1").unwrap())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("no \"reclaim\" line") && e.contains("would destroy tank/home@s1"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn json_listing_still_works() {
+        let mock = MockExec::new()
+            .on(&["zfs", "version"], "zfs-2.4.1\n")
+            .on(&["zfs", "list", "-j"], SYN_JSON);
+        let src = ZfsSource::new(Box::new(mock));
+        assert_eq!(src.tree(None).unwrap()[0].children.len(), 2);
+        assert!(src.take_warnings().is_empty());
     }
 }

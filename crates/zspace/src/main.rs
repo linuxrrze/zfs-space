@@ -143,17 +143,40 @@ fn main() {
     }
 }
 
-fn connect(cli: &Cli) -> Result<Vec<Arc<ZfsSource>>> {
+/// A connected host. When it goes out of scope, also through an error, the
+/// warnings its source collected (version mismatch, fallbacks) go to stderr.
+struct Host(Arc<ZfsSource>);
+
+impl std::ops::Deref for Host {
+    type Target = ZfsSource;
+    fn deref(&self) -> &ZfsSource {
+        &self.0
+    }
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        for w in self.0.take_warnings() {
+            eprintln!("zspace: warning: {w}");
+        }
+    }
+}
+
+fn connect(cli: &Cli) -> Result<Vec<Host>> {
     if cli.hosts.is_empty() {
-        return Ok(vec![Arc::new(ZfsSource::connect(None, cli.sudo)?)]);
+        return Ok(vec![Host(Arc::new(ZfsSource::connect(None, cli.sudo)?))]);
     }
     cli.hosts
         .iter()
-        .map(|h| Ok(Arc::new(ZfsSource::connect(Some(h), cli.sudo)?)))
+        .map(|h| Ok(Host(Arc::new(ZfsSource::connect(Some(h), cli.sudo)?))))
         .collect()
 }
 
-fn single(cli: &Cli) -> Result<Arc<ZfsSource>> {
+fn sources(hosts: &[Host]) -> Vec<Arc<ZfsSource>> {
+    hosts.iter().map(|h| h.0.clone()).collect()
+}
+
+fn single(cli: &Cli) -> Result<Host> {
     let mut v = connect(cli)?;
     if v.len() > 1 {
         bail!("changes can only be made on one host at a time");
@@ -288,10 +311,10 @@ fn run(cli: Cli) -> Result<()> {
             change(&*single(&cli)?, &ops, confirm, false, fmt)?;
         }
         #[cfg(feature = "tui")]
-        Cmd::Tui => zspace_tui::run(connect(&cli)?)?,
+        Cmd::Tui => zspace_tui::run(sources(&connect(&cli)?))?,
         #[cfg(feature = "gui")]
         Cmd::Gui { dataset } => {
-            zspace_gui::run(connect(&cli)?, cli.sudo, dataset.clone()).map_err(|e| anyhow::anyhow!("{e}"))?
+            zspace_gui::run(sources(&connect(&cli)?), cli.sudo, dataset.clone()).map_err(|e| anyhow::anyhow!("{e}"))?
         }
     }
     Ok(())

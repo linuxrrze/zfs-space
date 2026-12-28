@@ -174,6 +174,10 @@ impl App {
         match msg {
             Msg::Loaded { host, result } => {
                 self.loading[host] = false;
+                let warnings = self.sources[host].take_warnings();
+                if !warnings.is_empty() {
+                    self.status = format!("warning: {}", warnings.join("; "));
+                }
                 match result {
                     Ok(d) => {
                         self.data[host] = Some(d);

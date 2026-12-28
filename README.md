@@ -73,6 +73,18 @@ cargo install --path crates/zspace --features gui   # + GUI
 | `crates/zspace-gui` | eframe/egui desktop GUI |
 | `crates/zspace` | the `zspace` binary (clap CLI); features `tui` (default) and `gui` |
 
+## Compatibility with ZFS versions
+
+zspace only runs the `zfs` and `zpool` commands and adapts to what it finds on each host:
+
+- OpenZFS 2.3 and newer are read through JSON output; older versions, and hosts where JSON turns out not to work, through tab-separated `-Hp` output.
+- A property an older `zfs` does not know is left out and shown as 0. If it is one zspace cannot work without (such as `used`), it stops with an "incompatible zfs" error.
+- Whenever it falls back, or the tools and the kernel module report different versions, it prints a warning (CLI: on stderr; TUI and GUI: in the status line).
+- Output it cannot interpret is an error naming the dataset, property, value and ZFS version. It is never silently shown as 0.
+- A missing `zfs`, an unreachable ssh host and a `sudo` that asks for a password each get their own message.
+
+Tested against real output of OpenZFS 2.4 only; the behaviour with other versions is covered by simulated output in the unit tests.
+
 ## Development
 
 ```sh

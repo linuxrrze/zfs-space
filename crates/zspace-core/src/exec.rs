@@ -25,11 +25,7 @@ pub trait Executor: Send + Sync {
     fn run_ok(&self, argv: &[String], privileged: bool) -> Result<String, Error> {
         let out = self.run(argv, privileged)?;
         if out.status != 0 {
-            return Err(Error::Command {
-                argv: argv.join(" "),
-                status: out.status,
-                stderr: out.stderr.trim().to_string(),
-            });
+            return Err(diagnose(&self.host(), argv, &out));
         }
         Ok(out.stdout)
     }
@@ -45,8 +41,39 @@ impl<T: Executor + ?Sized> Executor for std::sync::Arc<T> {
     }
 }
 
-fn spawn(cmd: &mut Command, label: &str) -> Result<Output, Error> {
-    let out = cmd.output().map_err(|e| Error::Spawn(format!("{label}: {e}")))?;
+/// Turn a failed command into the most specific error: a missing program and a
+/// sudo password prompt get their own message, everything else keeps zfs's stderr.
+pub fn diagnose(host: &str, argv: &[String], out: &Output) -> Error {
+    let stderr = out.stderr.trim();
+    let low = stderr.to_ascii_lowercase();
+    if low.contains("a password is required") || low.contains("a terminal is required") {
+        return Error::SudoPassword { host: host.into() };
+    }
+    if out.status == 127 || low.contains("command not found") {
+        let sudo_missing = low.contains("sudo: command not found") || low.contains("sudo: not found");
+        let program = if sudo_missing { "sudo" } else { argv[0].as_str() };
+        return Error::not_installed(program, host);
+    }
+    let mut stderr = if stderr.is_empty() {
+        "no error message".to_string()
+    } else {
+        stderr.to_string()
+    };
+    if low.contains("permission denied") {
+        stderr.push_str(" (needs root: use --sudo, or delegate the permission with `zfs allow`)");
+    }
+    Error::Command {
+        argv: argv.join(" "),
+        status: out.status,
+        stderr,
+    }
+}
+
+fn spawn(cmd: &mut Command, program: &str) -> Result<Output, Error> {
+    let out = cmd.output().map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => Error::not_installed(program, "localhost"),
+        _ => Error::Spawn(format!("{program}: {e}")),
+    })?;
     Ok(Output {
         status: out.status.code().unwrap_or(-1),
         stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -72,7 +99,8 @@ impl Executor for LocalExec {
             c
         };
         cmd.env("LC_ALL", "C");
-        spawn(&mut cmd, &argv[0])
+        let program = if privileged && self.sudo { "sudo" } else { &argv[0] };
+        spawn(&mut cmd, program)
     }
 
     fn host(&self) -> String {
@@ -107,10 +135,19 @@ impl SshExec {
 impl Executor for SshExec {
     fn run(&self, argv: &[String], privileged: bool) -> Result<Output, Error> {
         let mut cmd = Command::new("ssh");
-        cmd.args(["-o", "BatchMode=yes", "--"])
+        cmd.args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "--"])
             .arg(&self.target)
             .arg(self.remote_command(argv, privileged));
-        spawn(&mut cmd, "ssh")
+        let out = spawn(&mut cmd, "ssh")?;
+        // ssh reserves 255 for its own failures (unreachable host, refused key, ...).
+        if out.status == 255 {
+            let detail = out.stderr.lines().map(str::trim).rfind(|l| !l.is_empty());
+            return Err(Error::Connect {
+                host: self.target.clone(),
+                detail: detail.unwrap_or("ssh exited with status 255").to_string(),
+            });
+        }
+        Ok(out)
     }
 
     fn host(&self) -> String {
@@ -119,9 +156,11 @@ impl Executor for SshExec {
 }
 
 /// Test executor: answers from a list of (argv prefix, output) pairs and records every call.
+/// The first matching response wins.
 #[derive(Default)]
 pub struct MockExec {
-    pub responses: Vec<(Vec<String>, Output)>,
+    /// (argv prefix, text some argument must contain, output)
+    pub responses: Vec<(Vec<String>, Option<String>, Output)>,
     pub calls: Mutex<Vec<(Vec<String>, bool)>>,
 }
 
@@ -134,10 +173,26 @@ impl MockExec {
     pub fn on(mut self, prefix: &[&str], stdout: &str) -> Self {
         self.responses.push((
             prefix.iter().map(|s| s.to_string()).collect(),
+            None,
             Output {
                 status: 0,
                 stdout: stdout.into(),
                 stderr: String::new(),
+            },
+        ));
+        self
+    }
+
+    /// Fail any argv starting with `prefix` with this exit status and stderr. With
+    /// `containing`, only when some argument contains that text.
+    pub fn fail(mut self, prefix: &[&str], containing: Option<&str>, status: i32, stderr: &str) -> Self {
+        self.responses.push((
+            prefix.iter().map(|s| s.to_string()).collect(),
+            containing.map(String::from),
+            Output {
+                status,
+                stdout: String::new(),
+                stderr: stderr.into(),
             },
         ));
         self
@@ -153,8 +208,8 @@ impl Executor for MockExec {
         self.calls.lock().unwrap().push((argv.to_vec(), privileged));
         self.responses
             .iter()
-            .find(|(p, _)| argv.starts_with(p))
-            .map(|(_, o)| o.clone())
+            .find(|(p, c, _)| argv.starts_with(p) && c.as_ref().is_none_or(|c| argv.iter().any(|a| a.contains(c))))
+            .map(|(_, _, o)| o.clone())
             .ok_or_else(|| Error::Spawn(format!("mock: no response for {}", argv.join(" "))))
     }
 
@@ -182,5 +237,53 @@ mod tests {
             "LC_ALL=C sudo -n zfs destroy 'tank/a b@x;rm -rf /'"
         );
         assert_eq!(ssh.remote_command(&argv[..1], false), "LC_ALL=C zfs");
+    }
+
+    fn failed(status: i32, stderr: &str) -> Error {
+        let out = Output {
+            status,
+            stdout: String::new(),
+            stderr: stderr.into(),
+        };
+        diagnose("nas", &["zfs".to_string(), "list".to_string()], &out)
+    }
+
+    #[test]
+    fn failures_get_specific_errors() {
+        let e = failed(127, "bash: line 1: zfs: command not found\n");
+        assert!(
+            matches!(&e, Error::NotInstalled { program, .. } if program == "zfs"),
+            "{e}"
+        );
+        assert!(e.to_string().contains("is OpenZFS installed"), "{e}");
+        let e = failed(127, "bash: line 1: sudo: command not found\n");
+        assert!(
+            matches!(&e, Error::NotInstalled { program, .. } if program == "sudo"),
+            "{e}"
+        );
+        let e = failed(1, "sudo: zfs: command not found\n");
+        assert!(
+            matches!(&e, Error::NotInstalled { program, .. } if program == "zfs"),
+            "{e}"
+        );
+        assert!(matches!(
+            failed(1, "sudo: a password is required\n"),
+            Error::SudoPassword { .. }
+        ));
+        let e = failed(1, "cannot destroy 'tank/a@s': permission denied\n").to_string();
+        assert!(e.contains("permission denied") && e.contains("--sudo"), "{e}");
+        let e = failed(1, "cannot open 'tank/x': dataset does not exist\n").to_string();
+        assert_eq!(
+            e,
+            "`zfs list` failed (exit 1): cannot open 'tank/x': dataset does not exist"
+        );
+    }
+
+    #[test]
+    fn missing_local_program_is_reported_as_not_installed() {
+        let e = LocalExec { sudo: false }
+            .run(&["zspace-no-such-program".to_string()], false)
+            .unwrap_err();
+        assert!(matches!(e, Error::NotInstalled { .. }), "{e}");
     }
 }

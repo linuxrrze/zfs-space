@@ -1,9 +1,13 @@
 //! Parsers for `zfs list` / `zpool list` output, JSON (OpenZFS >= 2.3) and `-Hp` TSV.
+//!
+//! Parsing is strict: a value that is not what zspace expects is an error that
+//! names the dataset, the property and the value, never a silent 0. Only the
+//! "not set" markers of zfs (`-`, `none`) count as 0.
 
 use serde_json::Value;
 
 use crate::Error;
-use crate::model::{Kind, LIST_PROPS, Pool, Props, Record};
+use crate::model::{Kind, Pool, Props, Record};
 
 /// Properties requested from `zpool list`, in `-H` column order.
 pub const POOL_PROPS: &[&str] = &[
@@ -16,31 +20,63 @@ pub const POOL_PROPS: &[&str] = &[
     "health",
 ];
 
-fn num(s: &str) -> u64 {
-    s.trim_end_matches('%').parse().unwrap_or(0)
+/// Major version of the JSON layout (`output_version.vers_major`) these parsers know.
+const JSON_MAJOR: u64 = 0;
+
+fn unset(raw: &str) -> bool {
+    matches!(raw, "" | "-" | "none")
 }
 
-fn set_prop(p: &mut Props, key: &str, raw: &str) {
+fn bad(key: &str, raw: &str, expected: &str) -> String {
+    format!("property {key:?} has the value {raw:?}, expected {expected}")
+}
+
+/// A byte count or other whole number; `7%` is accepted for percentages.
+fn num(key: &str, raw: &str) -> Result<u64, String> {
+    if unset(raw) {
+        return Ok(0);
+    }
+    raw.trim_end_matches('%')
+        .parse()
+        .map_err(|_| bad(key, raw, "a whole number (was the output produced without -p?)"))
+}
+
+fn set_prop(p: &mut Props, key: &str, raw: &str) -> Result<(), String> {
     match key {
-        "createtxg" => p.createtxg = num(raw),
-        "creation" => p.creation = raw.parse().unwrap_or(0),
-        "used" => p.used = num(raw),
-        "available" => p.available = num(raw),
-        "referenced" => p.referenced = num(raw),
-        "usedbydataset" => p.usedbydataset = num(raw),
-        "usedbysnapshots" => p.usedbysnapshots = num(raw),
-        "usedbychildren" => p.usedbychildren = num(raw),
-        "usedbyrefreservation" => p.usedbyrefreservation = num(raw),
-        "logicalused" => p.logicalused = num(raw),
-        "written" => p.written = num(raw),
-        "compressratio" => p.compressratio = raw.trim_end_matches('x').parse().unwrap_or(1.0),
-        "quota" => p.quota = num(raw),
-        "refquota" => p.refquota = num(raw),
-        "reservation" => p.reservation = num(raw),
-        "refreservation" => p.refreservation = num(raw),
-        "volsize" => p.volsize = raw.parse().ok(),
+        "createtxg" => p.createtxg = num(key, raw)?,
+        "creation" => {
+            p.creation = if unset(raw) {
+                0
+            } else {
+                raw.parse().map_err(|_| bad(key, raw, "seconds since 1970"))?
+            }
+        }
+        "used" => p.used = num(key, raw)?,
+        "available" => p.available = num(key, raw)?,
+        "referenced" => p.referenced = num(key, raw)?,
+        "usedbydataset" => p.usedbydataset = num(key, raw)?,
+        "usedbysnapshots" => p.usedbysnapshots = num(key, raw)?,
+        "usedbychildren" => p.usedbychildren = num(key, raw)?,
+        "usedbyrefreservation" => p.usedbyrefreservation = num(key, raw)?,
+        "logicalused" => p.logicalused = num(key, raw)?,
+        "written" => p.written = num(key, raw)?,
+        "compressratio" => {
+            p.compressratio = if unset(raw) {
+                1.0
+            } else {
+                raw.trim_end_matches('x')
+                    .parse()
+                    .map_err(|_| bad(key, raw, "a ratio like 1.25"))?
+            }
+        }
+        "quota" => p.quota = num(key, raw)?,
+        "refquota" => p.refquota = num(key, raw)?,
+        "reservation" => p.reservation = num(key, raw)?,
+        "refreservation" => p.refreservation = num(key, raw)?,
+        "volsize" => p.volsize = if unset(raw) { None } else { Some(num(key, raw)?) },
         _ => {}
     }
+    Ok(())
 }
 
 fn value_str(v: &Value) -> String {
@@ -51,26 +87,53 @@ fn value_str(v: &Value) -> String {
     }
 }
 
-/// `zfs list -Hp -o <LIST_PROPS>`
-pub fn list_tsv(out: &str) -> Result<Vec<Record>, Error> {
+fn shorten(line: &str) -> String {
+    if line.chars().count() > 80 {
+        format!("{}…", line.chars().take(80).collect::<String>())
+    } else {
+        line.to_string()
+    }
+}
+
+/// Parse a JSON document and check that its layout version is one we know.
+fn json_root(out: &str, what: &str) -> Result<Value, Error> {
+    let root: Value = serde_json::from_str(out).map_err(|e| Error::Parse(format!("{what}: not valid JSON ({e})")))?;
+    if let Some(major) = root
+        .get("output_version")
+        .and_then(|v| v.get("vers_major"))
+        .and_then(Value::as_u64)
+        && major != JSON_MAJOR
+    {
+        return Err(Error::Parse(format!(
+            "{what}: JSON layout version {major} is newer than the version {JSON_MAJOR} zspace understands"
+        )));
+    }
+    Ok(root)
+}
+
+/// `zfs list -Hp -o <cols>`. `cols` are the requested properties, starting with `name`, `type`.
+pub fn list_tsv(out: &str, cols: &[&str]) -> Result<Vec<Record>, Error> {
     let mut records = Vec::new();
     for (lineno, line) in out.lines().enumerate().filter(|(_, l)| !l.is_empty()) {
-        let cols: Vec<&str> = line.split('\t').collect();
-        if cols.len() != LIST_PROPS.len() {
+        let fields: Vec<&str> = line.split('\t').collect();
+        if fields.len() != cols.len() {
             return Err(Error::Parse(format!(
-                "zfs list line {}: expected {} columns, got {}",
+                "zfs list line {}: expected {} tab-separated columns, got {}: {:?}",
                 lineno + 1,
-                LIST_PROPS.len(),
-                cols.len()
+                cols.len(),
+                fields.len(),
+                shorten(line)
             )));
         }
-        let kind = Kind::parse(cols[1]).ok_or_else(|| Error::Parse(format!("unknown type {:?}", cols[1])))?;
+        let name = fields[0];
+        // A type zspace does not know cannot be shown; skip it instead of failing the whole list.
+        let Some(kind) = Kind::parse(fields[1]) else { continue };
         let mut props = Props::default();
-        for (key, raw) in LIST_PROPS.iter().zip(&cols).skip(2) {
-            set_prop(&mut props, key, raw);
+        for (key, raw) in cols.iter().zip(&fields).skip(2) {
+            set_prop(&mut props, key, raw).map_err(|e| Error::Parse(format!("zfs list: {name}: {e}")))?;
         }
         records.push(Record {
-            name: cols[0].to_string(),
+            name: name.to_string(),
             kind,
             props,
         });
@@ -78,30 +141,34 @@ pub fn list_tsv(out: &str) -> Result<Vec<Record>, Error> {
     Ok(records)
 }
 
-/// `zfs list -j --json-int -o <LIST_PROPS>`
-pub fn list_json(out: &str) -> Result<Vec<Record>, Error> {
-    let root: Value = serde_json::from_str(out).map_err(|e| Error::Parse(e.to_string()))?;
+/// `zfs list -j --json-int -o <cols>`. Every property in `cols` must be present.
+pub fn list_json(out: &str, cols: &[&str]) -> Result<Vec<Record>, Error> {
+    let root = json_root(out, "zfs list")?;
     let datasets = root
         .get("datasets")
         .and_then(Value::as_object)
-        .ok_or_else(|| Error::Parse("zfs list JSON has no \"datasets\"".into()))?;
+        .ok_or_else(|| Error::Parse("zfs list: JSON has no \"datasets\" object".into()))?;
     let mut records = Vec::new();
     for (name, d) in datasets {
+        let err = |e: String| Error::Parse(format!("zfs list: {name}: {e}"));
         let kind = d
             .get("type")
             .and_then(Value::as_str)
-            .and_then(Kind::parse)
-            .ok_or_else(|| Error::Parse(format!("{name}: missing or unknown type")))?;
+            .ok_or_else(|| err("JSON entry has no \"type\"".into()))?;
+        let Some(kind) = Kind::parse(kind) else { continue };
+        let map = d
+            .get("properties")
+            .and_then(Value::as_object)
+            .ok_or_else(|| err("JSON entry has no \"properties\"".into()))?;
         let mut props = Props::default();
-        if let Some(map) = d.get("properties").and_then(Value::as_object) {
-            for (key, p) in map {
-                if let Some(v) = p.get("value") {
-                    set_prop(&mut props, key, &value_str(v));
-                }
-            }
-        }
-        if let Some(txg) = d.get("createtxg") {
-            set_prop(&mut props, "createtxg", &value_str(txg));
+        for key in cols.iter().filter(|k| !matches!(**k, "name" | "type")) {
+            // createtxg is also a top-level field of each entry.
+            let value = map
+                .get(*key)
+                .and_then(|p| p.get("value"))
+                .or_else(|| d.get(*key))
+                .ok_or_else(|| err(format!("property {key:?} is missing from the JSON output")))?;
+            set_prop(&mut props, key, &value_str(value)).map_err(err)?;
         }
         records.push(Record {
             name: name.clone(),
@@ -113,58 +180,79 @@ pub fn list_json(out: &str) -> Result<Vec<Record>, Error> {
     Ok(records)
 }
 
-fn pool_from(get: impl Fn(&str) -> String) -> Pool {
-    let frag = get("fragmentation");
-    Pool {
-        name: get("name"),
-        size: num(&get("size")),
-        allocated: num(&get("allocated")),
-        free: num(&get("free")),
-        fragmentation: frag.trim_end_matches('%').parse().ok(),
-        capacity: num(&get("capacity")),
-        health: get("health"),
-    }
+/// Build a pool from property lookups. `size`, `allocated` and `free` must be there;
+/// the rest is optional because older zpool versions do not have it.
+fn pool_from(name: &str, get: impl Fn(&str) -> Option<String>) -> Result<Pool, Error> {
+    let err = |e: String| Error::Parse(format!("zpool list: {name}: {e}"));
+    let need = |key: &str| -> Result<u64, Error> {
+        let raw = get(key).ok_or_else(|| err(format!("property {key:?} is missing")))?;
+        num(key, &raw).map_err(err)
+    };
+    let size = need("size")?;
+    let allocated = need("allocated")?;
+    let free = need("free")?;
+    let fragmentation = match get("fragmentation") {
+        Some(raw) if !unset(&raw) => Some(num("fragmentation", &raw).map_err(err)?),
+        _ => None,
+    };
+    let capacity = match get("capacity") {
+        Some(raw) if !unset(&raw) => num("capacity", &raw).map_err(err)?,
+        // Not reported: derive it.
+        _ if size > 0 => (allocated as u128 * 100 / size as u128) as u64,
+        _ => 0,
+    };
+    Ok(Pool {
+        name: name.to_string(),
+        size,
+        allocated,
+        free,
+        fragmentation,
+        capacity,
+        health: get("health").filter(|h| !unset(h)).unwrap_or_else(|| "UNKNOWN".into()),
+    })
 }
 
-/// `zpool list -Hp -o <POOL_PROPS>`
-pub fn pools_tsv(out: &str) -> Result<Vec<Pool>, Error> {
+/// `zpool list -Hp -o <cols>`. `cols` are the requested properties, starting with `name`.
+pub fn pools_tsv(out: &str, cols: &[&str]) -> Result<Vec<Pool>, Error> {
     out.lines()
         .filter(|l| !l.is_empty())
         .map(|line| {
-            let cols: Vec<&str> = line.split('\t').collect();
-            if cols.len() != POOL_PROPS.len() {
-                return Err(Error::Parse(format!("zpool list: bad line {line:?}")));
+            let fields: Vec<&str> = line.split('\t').collect();
+            if fields.len() != cols.len() {
+                return Err(Error::Parse(format!(
+                    "zpool list: expected {} tab-separated columns, got {}: {:?}",
+                    cols.len(),
+                    fields.len(),
+                    shorten(line)
+                )));
             }
-            Ok(pool_from(|k| {
-                let i = POOL_PROPS.iter().position(|p| *p == k).unwrap();
-                cols[i].to_string()
-            }))
+            pool_from(fields[0], |k| {
+                cols.iter().position(|c| *c == k).map(|i| fields[i].to_string())
+            })
         })
         .collect()
 }
 
 /// `zpool list -j --json-int`
 pub fn pools_json(out: &str) -> Result<Vec<Pool>, Error> {
-    let root: Value = serde_json::from_str(out).map_err(|e| Error::Parse(e.to_string()))?;
+    let root = json_root(out, "zpool list")?;
     let pools = root
         .get("pools")
         .and_then(Value::as_object)
-        .ok_or_else(|| Error::Parse("zpool list JSON has no \"pools\"".into()))?;
-    let mut list: Vec<Pool> = pools
+        .ok_or_else(|| Error::Parse("zpool list: JSON has no \"pools\" object".into()))?;
+    let mut list = pools
         .iter()
         .map(|(name, p)| {
-            pool_from(|k| {
-                if k == "name" {
-                    return name.clone();
-                }
+            pool_from(name, |k| {
                 p.get("properties")
                     .and_then(|props| props.get(k))
                     .and_then(|v| v.get("value"))
+                    // The pool state is also a top-level field of each entry.
+                    .or_else(|| (k == "health").then(|| p.get("state")).flatten())
                     .map(value_str)
-                    .unwrap_or_default()
             })
         })
-        .collect();
+        .collect::<Result<Vec<Pool>, Error>>()?;
     list.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(list)
 }
@@ -179,17 +267,48 @@ pub fn reclaim(out: &str) -> Option<u64> {
     })
 }
 
-/// `zfs version` first line, e.g. `zfs-2.4.1-1ubuntu5.1` → (2, 4).
-pub fn zfs_version(out: &str) -> Option<(u32, u32)> {
-    let line = out.lines().next()?;
-    let v = line.strip_prefix("zfs-")?;
-    let mut it = v.split(['.', '-']);
+/// `2.4.1-1ubuntu5.1`, `v2.2.99-1_g123`, `0.8.3` → (major, minor)
+fn version_numbers(v: &str) -> Option<(u32, u32)> {
+    let mut it = v.trim_start_matches('v').split(['.', '-', '_']);
     Some((it.next()?.parse().ok()?, it.next()?.parse().ok()?))
+}
+
+/// What `zfs version` reports: the command-line tools and the kernel module.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Versions {
+    pub userland: Option<(u32, u32)>,
+    pub kmod: Option<(u32, u32)>,
+    /// The version lines as printed, for messages.
+    pub text: String,
+}
+
+/// Parse the output of `zfs version`: a `zfs-<version>` line for the tools and a
+/// `zfs-kmod-<version>` line for the kernel module. Other lines are ignored.
+pub fn zfs_versions(out: &str) -> Versions {
+    let mut v = Versions::default();
+    let mut lines = Vec::new();
+    for line in out.lines().map(str::trim) {
+        if let Some(k) = line.strip_prefix("zfs-kmod-") {
+            v.kmod = v.kmod.or(version_numbers(k));
+            lines.push(line);
+        } else if let Some(u) = line.strip_prefix("zfs-") {
+            v.userland = v.userland.or(version_numbers(u));
+            lines.push(line);
+        }
+    }
+    v.text = lines.join(", ");
+    v
+}
+
+/// Version of the command-line tools, e.g. `zfs-2.4.1-1ubuntu5.1` → (2, 4).
+pub fn zfs_version(out: &str) -> Option<(u32, u32)> {
+    zfs_versions(out).userland
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::LIST_PROPS;
 
     const SYN_TSV: &str = include_str!("../tests/fixtures/synthetic_list.tsv");
     const SYN_JSON: &str = include_str!("../tests/fixtures/synthetic_list.json");
@@ -198,13 +317,19 @@ mod tests {
 
     #[test]
     fn json_and_tsv_agree() {
-        assert_eq!(list_json(SYN_JSON).unwrap(), list_tsv(SYN_TSV).unwrap());
-        assert_eq!(list_json(HOST_JSON).unwrap(), list_tsv(HOST_TSV).unwrap());
+        assert_eq!(
+            list_json(SYN_JSON, LIST_PROPS).unwrap(),
+            list_tsv(SYN_TSV, LIST_PROPS).unwrap()
+        );
+        assert_eq!(
+            list_json(HOST_JSON, LIST_PROPS).unwrap(),
+            list_tsv(HOST_TSV, LIST_PROPS).unwrap()
+        );
     }
 
     #[test]
     fn parses_snapshot_and_volume() {
-        let r = list_tsv(SYN_TSV).unwrap();
+        let r = list_tsv(SYN_TSV, LIST_PROPS).unwrap();
         let s1 = r.iter().find(|r| r.name == "tank/home@s1").unwrap();
         assert_eq!(s1.kind, Kind::Snapshot);
         assert_eq!(s1.props.used, 1 << 30);
@@ -218,7 +343,7 @@ mod tests {
     #[test]
     fn pools_json_and_tsv_agree() {
         let j = pools_json(include_str!("../tests/fixtures/host_pools.json")).unwrap();
-        let t = pools_tsv(include_str!("../tests/fixtures/host_pools.tsv")).unwrap();
+        let t = pools_tsv(include_str!("../tests/fixtures/host_pools.tsv"), POOL_PROPS).unwrap();
         assert_eq!(j, t);
         assert_eq!(j.len(), 2);
         assert_eq!(j[0].name, "bpool");
@@ -231,5 +356,91 @@ mod tests {
         assert_eq!(reclaim("destroy\ttank/x\n"), None);
         assert_eq!(zfs_version("zfs-2.4.1-1ubuntu5.1\nzfs-kmod-2.4.1\n"), Some((2, 4)));
         assert_eq!(zfs_version("zfs-0.8.3-1ubuntu12\n"), Some((0, 8)));
+    }
+
+    #[test]
+    fn version_lines_in_all_known_shapes() {
+        let v = zfs_versions("zfs-2.4.1-1ubuntu5.1\nzfs-kmod-2.3.0-1\n");
+        assert_eq!((v.userland, v.kmod), (Some((2, 4)), Some((2, 3))));
+        assert_eq!(v.text, "zfs-2.4.1-1ubuntu5.1, zfs-kmod-2.3.0-1");
+        assert_eq!(zfs_version("zfs-2.2.4-FreeBSD_g256659204\n"), Some((2, 2)));
+        assert_eq!(zfs_version("zfs-v2.2.99-1_gabc\n"), Some((2, 2)));
+        assert_eq!(zfs_version("WARNING: something\nzfs-2.3.0-rc1\n"), Some((2, 3)));
+        assert_eq!(zfs_version("unrecognized command 'version'\n"), None);
+        assert_eq!(zfs_versions("zfs-2.4.1\n").kmod, None);
+    }
+
+    #[test]
+    fn bad_values_are_errors_that_name_dataset_and_property() {
+        // Human-readable sizes, as printed without -p.
+        let line = SYN_TSV.lines().next().unwrap().replacen("24964497408", "23.2G", 1);
+        let e = list_tsv(&line, LIST_PROPS).unwrap_err().to_string();
+        assert!(
+            e.contains("tank") && e.contains("\"used\"") && e.contains("23.2G"),
+            "{e}"
+        );
+
+        let e = list_tsv("tank\tfilesystem\t1\n", LIST_PROPS).unwrap_err().to_string();
+        assert!(e.contains("expected 19 tab-separated columns, got 3"), "{e}");
+
+        let json = SYN_JSON.replacen("\"usedbysnapshots\"", "\"usedbysnaps\"", 1);
+        let e = list_json(&json, LIST_PROPS).unwrap_err().to_string();
+        assert!(e.contains("\"usedbysnapshots\" is missing"), "{e}");
+
+        let e = list_json("zfs: oops", LIST_PROPS).unwrap_err().to_string();
+        assert!(e.contains("not valid JSON"), "{e}");
+    }
+
+    #[test]
+    fn unset_markers_are_zero_and_unknown_types_are_skipped() {
+        let mut fields: Vec<&str> = SYN_TSV.lines().next().unwrap().split('\t').collect();
+        let quota = LIST_PROPS.iter().position(|p| *p == "quota").unwrap();
+        fields[quota] = "none";
+        let r = list_tsv(&fields.join("\t"), LIST_PROPS).unwrap();
+        assert_eq!(r[0].props.quota, 0);
+        fields[1] = "hologram";
+        assert!(list_tsv(&fields.join("\t"), LIST_PROPS).unwrap().is_empty());
+    }
+
+    #[test]
+    fn fewer_columns_parse_when_fewer_were_requested() {
+        let written = LIST_PROPS.iter().position(|p| *p == "written").unwrap();
+        let cols: Vec<&str> = LIST_PROPS.iter().copied().filter(|p| *p != "written").collect();
+        let line: Vec<&str> = SYN_TSV.lines().nth(1).unwrap().split('\t').collect();
+        let line: Vec<&str> = line
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != written)
+            .map(|(_, f)| *f)
+            .collect();
+        let r = list_tsv(&line.join("\t"), &cols).unwrap();
+        assert_eq!(r[0].name, "tank/home");
+        assert_eq!(r[0].props.written, 0);
+        assert_eq!(r[0].props.usedbysnapshots, 4294967296);
+    }
+
+    #[test]
+    fn json_layout_version_is_checked() {
+        let newer = HOST_JSON.replacen("\"vers_major\":0", "\"vers_major\":1", 1);
+        assert_ne!(newer, HOST_JSON, "fixture has no output_version");
+        let e = list_json(&newer, LIST_PROPS).unwrap_err().to_string();
+        assert!(e.contains("JSON layout version 1"), "{e}");
+    }
+
+    #[test]
+    fn pools_without_optional_columns() {
+        let p = pools_tsv("tank\t1000\t250\t750\n", &["name", "size", "allocated", "free"]).unwrap();
+        assert_eq!((p[0].capacity, p[0].fragmentation), (25, None));
+        assert_eq!(p[0].health, "UNKNOWN");
+        let p = pools_tsv("tank\t1000\t250\t750\t-\t25%\tDEGRADED\n", POOL_PROPS).unwrap();
+        assert_eq!((p[0].capacity, p[0].fragmentation), (25, None));
+        assert_eq!(p[0].health, "DEGRADED");
+        let e = pools_tsv("tank\t1.8T\t250\t750\t-\t25\tONLINE\n", POOL_PROPS)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("tank") && e.contains("\"size\"") && e.contains("1.8T"),
+            "{e}"
+        );
     }
 }

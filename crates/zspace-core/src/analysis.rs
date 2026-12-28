@@ -238,7 +238,13 @@ mod tests {
     const G: u64 = 1 << 30;
 
     fn tank() -> Dataset {
-        let roots = build_tree(list_tsv(include_str!("../tests/fixtures/synthetic_list.tsv")).unwrap());
+        let roots = build_tree(
+            list_tsv(
+                include_str!("../tests/fixtures/synthetic_list.tsv"),
+                crate::model::LIST_PROPS,
+            )
+            .unwrap(),
+        );
         assert_eq!(roots.len(), 1);
         roots.into_iter().next().unwrap()
     }
