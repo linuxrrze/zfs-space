@@ -1,0 +1,11 @@
+[package]
+name = "zspace-gui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+eframe = "0.38.1"
+zspace-core = { version = "0.1.0", path = "../zspace-core" }

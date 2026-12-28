@@ -1,0 +1,61 @@
+[package]
+name = "zspace"
+description = "Explore and manage ZFS space usage: datasets, snapshots, quotas and reservations"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive"] }
+serde_json = "1.0.157"
+zspace-core = { version = "0.1.0", path = "../zspace-core" }
+zspace-gui = { version = "0.1.0", path = "../zspace-gui", optional = true }
+zspace-tui = { version = "0.1.0", path = "../zspace-tui", optional = true }
+
+[features]
+default = ["tui"]
+tui = ["dep:zspace-tui"]
+gui = ["dep:zspace-gui"]
+
+[package.metadata.deb]
+name = "zspace"
+maintainer = "Marcel Ritter <marcel@linux-ng.de>"
+section = "admin"
+priority = "optional"
+extended-description = """\
+zspace shows where the space of ZFS pools goes: per dataset the live data, \
+space held by snapshots (unique to one snapshot vs. shared by several), \
+children and reservations, with an exact "what would deleting these \
+snapshots free" calculation. It can create and destroy snapshots and set \
+quotas and reservations after a dry-run preview, locally or on remote \
+hosts over ssh. This package has the CLI and the terminal UI."""
+depends = "$auto"
+recommends = "zfsutils-linux, openssh-client"
+assets = [
+    ["target/release/zspace", "usr/bin/", "755"],
+    ["../../README.md", "usr/share/doc/zspace/README.md", "644"],
+]
+
+[package.metadata.deb.variants.gui]
+name = "zspace-gui"
+features = ["gui"]
+extended-description = """\
+zspace shows where the space of ZFS pools goes: per dataset the live data, \
+space held by snapshots (unique to one snapshot vs. shared by several), \
+children and reservations, with an exact "what would deleting these \
+snapshots free" calculation. It can create and destroy snapshots and set \
+quotas and reservations after a dry-run preview, locally or on remote \
+hosts over ssh. This package has the CLI, the terminal UI and the desktop \
+GUI (zspace gui)."""
+recommends = "zfsutils-linux, openssh-client, libxkbcommon0, libwayland-client0 | libx11-6, libvulkan1 | libegl1"
+provides = "zspace"
+conflicts = "zspace"
+replaces = "zspace"
+assets = [
+    ["target/release/zspace", "usr/bin/", "755"],
+    ["../../README.md", "usr/share/doc/zspace-gui/README.md", "644"],
+    ["../../packaging/zspace.desktop", "usr/share/applications/", "644"],
+]

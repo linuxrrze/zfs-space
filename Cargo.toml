@@ -1,0 +1,14 @@
+[workspace]
+resolver = "3"
+members = ["crates/zspace","crates/zspace-core", "crates/zspace-gui", "crates/zspace-tui"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+authors = ["Marcel Ritter <marcel@linux-ng.de>"]
+repository = "https://github.com/linuxrrze/zfs-tools"
+
+[profile.release]
+lto = "thin"
+strip = true

@@ -1,0 +1,819 @@
+{
+ "output_version": {
+  "command": "zfs list",
+  "vers_major": 0,
+  "vers_minor": 1
+ },
+ "datasets": {
+  "tank": {
+   "name": "tank",
+   "type": "FILESYSTEM",
+   "pool": "tank",
+   "createtxg": 1,
+   "properties": {
+    "type": {
+     "value": "filesystem",
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "createtxg": {
+     "value": 1,
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "creation": {
+     "value": 1700000000,
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "used": {
+     "value": 24964497408,
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "available": {
+     "value": 107374182400,
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "referenced": {
+     "value": 1073741824,
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "usedbydataset": {
+     "value": 1073741824,
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "usedbysnapshots": {
+     "value": 0,
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "usedbychildren": {
+     "value": 23890755584,
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "usedbyrefreservation": {
+     "value": 0,
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "logicalused": {
+     "value": 32212254720,
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "written": {
+     "value": 1073741824,
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "compressratio": {
+     "value": "1.30",
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "quota": {
+     "value": 0,
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "refquota": {
+     "value": 0,
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "reservation": {
+     "value": 0,
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "refreservation": {
+     "value": 0,
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "volsize": {
+     "value": "-",
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    }
+   }
+  },
+  "tank/home": {
+   "name": "tank/home",
+   "type": "FILESYSTEM",
+   "pool": "tank",
+   "createtxg": 10,
+   "properties": {
+    "type": {
+     "value": "filesystem",
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "createtxg": {
+     "value": 10,
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "creation": {
+     "value": 1700000100,
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "used": {
+     "value": 15032385536,
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "available": {
+     "value": 107374182400,
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "referenced": {
+     "value": 10737418240,
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "usedbydataset": {
+     "value": 10737418240,
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "usedbysnapshots": {
+     "value": 4294967296,
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "usedbychildren": {
+     "value": 0,
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "usedbyrefreservation": {
+     "value": 0,
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "logicalused": {
+     "value": 19327352832,
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "written": {
+     "value": 268435456,
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "compressratio": {
+     "value": "1.25",
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "quota": {
+     "value": 53687091200,
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "refquota": {
+     "value": 0,
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "reservation": {
+     "value": 0,
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "refreservation": {
+     "value": 0,
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "volsize": {
+     "value": "-",
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    }
+   }
+  },
+  "tank/home@s1": {
+   "name": "tank/home@s1",
+   "type": "SNAPSHOT",
+   "pool": "tank",
+   "createtxg": 100,
+   "dataset": "tank/home",
+   "snapshot_name": "s1",
+   "properties": {
+    "type": {
+     "value": "snapshot",
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "createtxg": {
+     "value": 100,
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "creation": {
+     "value": 1701000000,
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "used": {
+     "value": 1073741824,
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "available": {
+     "value": "-",
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "referenced": {
+     "value": 8589934592,
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "usedbydataset": {
+     "value": "-",
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "usedbysnapshots": {
+     "value": "-",
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "usedbychildren": {
+     "value": "-",
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "usedbyrefreservation": {
+     "value": "-",
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "logicalused": {
+     "value": 10737418240,
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "written": {
+     "value": 8589934592,
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "compressratio": {
+     "value": "1.20",
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "quota": {
+     "value": "-",
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "refquota": {
+     "value": "-",
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "reservation": {
+     "value": "-",
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "refreservation": {
+     "value": "-",
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "volsize": {
+     "value": "-",
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    }
+   }
+  },
+  "tank/home@s2": {
+   "name": "tank/home@s2",
+   "type": "SNAPSHOT",
+   "pool": "tank",
+   "createtxg": 200,
+   "dataset": "tank/home",
+   "snapshot_name": "s2",
+   "properties": {
+    "type": {
+     "value": "snapshot",
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "createtxg": {
+     "value": 200,
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "creation": {
+     "value": 1702000000,
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "used": {
+     "value": 536870912,
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "available": {
+     "value": "-",
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "referenced": {
+     "value": 9663676416,
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "usedbydataset": {
+     "value": "-",
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "usedbysnapshots": {
+     "value": "-",
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "usedbychildren": {
+     "value": "-",
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "usedbyrefreservation": {
+     "value": "-",
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "logicalused": {
+     "value": 11811160064,
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "written": {
+     "value": 3221225472,
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "compressratio": {
+     "value": "1.20",
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "quota": {
+     "value": "-",
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "refquota": {
+     "value": "-",
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "reservation": {
+     "value": "-",
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "refreservation": {
+     "value": "-",
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "volsize": {
+     "value": "-",
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    }
+   }
+  },
+  "tank/home@s3": {
+   "name": "tank/home@s3",
+   "type": "SNAPSHOT",
+   "pool": "tank",
+   "createtxg": 300,
+   "dataset": "tank/home",
+   "snapshot_name": "s3",
+   "properties": {
+    "type": {
+     "value": "snapshot",
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "createtxg": {
+     "value": 300,
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "creation": {
+     "value": 1703000000,
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "used": {
+     "value": 536870912,
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "available": {
+     "value": "-",
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "referenced": {
+     "value": 10737418240,
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "usedbydataset": {
+     "value": "-",
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "usedbysnapshots": {
+     "value": "-",
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "usedbychildren": {
+     "value": "-",
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "usedbyrefreservation": {
+     "value": "-",
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "logicalused": {
+     "value": 12884901888,
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "written": {
+     "value": 2147483648,
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "compressratio": {
+     "value": "1.25",
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "quota": {
+     "value": "-",
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "refquota": {
+     "value": "-",
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "reservation": {
+     "value": "-",
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "refreservation": {
+     "value": "-",
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "volsize": {
+     "value": "-",
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    }
+   }
+  },
+  "tank/vol": {
+   "name": "tank/vol",
+   "type": "VOLUME",
+   "pool": "tank",
+   "createtxg": 20,
+   "properties": {
+    "type": {
+     "value": "volume",
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "createtxg": {
+     "value": 20,
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "creation": {
+     "value": 1700000200,
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "used": {
+     "value": 8858370048,
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "available": {
+     "value": 114085068800,
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "referenced": {
+     "value": 2147483648,
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "usedbydataset": {
+     "value": 2147483648,
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "usedbysnapshots": {
+     "value": 0,
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "usedbychildren": {
+     "value": 0,
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "usedbyrefreservation": {
+     "value": 6710886400,
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "logicalused": {
+     "value": 2147483648,
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "written": {
+     "value": 2147483648,
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "compressratio": {
+     "value": "1.00",
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "quota": {
+     "value": "-",
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "refquota": {
+     "value": "-",
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "reservation": {
+     "value": 0,
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "refreservation": {
+     "value": 8858370048,
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    },
+    "volsize": {
+     "value": 8589934592,
+     "source": {
+      "type": "NONE",
+      "data": "-"
+     }
+    }
+   }
+  }
+ }
+}

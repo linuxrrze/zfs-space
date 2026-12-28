@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=zspace
+GenericName=ZFS space explorer
+Comment=See where ZFS pool space goes and manage snapshots, quotas and reservations
+Exec=zspace gui
+Icon=drive-harddisk
+Terminal=false
+Categories=System;Filesystem;
+Keywords=zfs;snapshot;disk;storage;
