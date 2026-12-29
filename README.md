@@ -58,7 +58,7 @@ zspace destroy tank/scratch [-r]             # you have to type the dataset name
 
 ## Install
 
-From the `zfs-space` APT repository of [deb-repos](https://github.com/linuxrrze/deb-repos) (amd64, arm64; empty until the first release):
+From the `zfs-space` APT repository of [deb-repos](https://github.com/linuxrrze/deb-repos) (amd64, arm64):
 
 ```sh
 sudo install -d -m 0755 /etc/apt/keyrings
