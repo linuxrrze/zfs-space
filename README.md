@@ -62,8 +62,8 @@ From the APT repository (amd64, arm64):
 
 ```sh
 sudo curl -fsSLo /usr/share/keyrings/zspace-archive-keyring.gpg \
-    https://linuxrrze.github.io/zfs-tools/zspace-archive-keyring.gpg
-echo "deb [signed-by=/usr/share/keyrings/zspace-archive-keyring.gpg] https://linuxrrze.github.io/zfs-tools stable main" \
+    https://linuxrrze.github.io/zfs-space/zspace-archive-keyring.gpg
+echo "deb [signed-by=/usr/share/keyrings/zspace-archive-keyring.gpg] https://linuxrrze.github.io/zfs-space stable main" \
     | sudo tee /etc/apt/sources.list.d/zspace.list
 sudo apt update
 sudo apt install zspace       # CLI + terminal UI (servers)
@@ -129,9 +129,9 @@ One-time setup:
 gpg --batch --passphrase '' --quick-gen-key "zspace APT repository <marcel@linux-ng.de>" ed25519 sign 5y
 gpg --armor --export-secret-keys "zspace APT repository" | gh secret set APT_GPG_PRIVATE_KEY
 # serve GitHub Pages from Actions
-gh api -X POST repos/linuxrrze/zfs-tools/pages -f build_type=workflow
+gh api -X POST repos/linuxrrze/zfs-space/pages -f build_type=workflow
 # the release runs on a tag; by default the github-pages environment only accepts the default branch
-gh api -X POST repos/linuxrrze/zfs-tools/environments/github-pages/deployment-branch-policies -f name='v*' -f type=tag
+gh api -X POST repos/linuxrrze/zfs-space/environments/github-pages/deployment-branch-policies -f name='v*' -f type=tag
 ```
 
 Build the repository locally: `UNSIGNED=1 packaging/build-apt-repo.sh <dir-with-debs> apt-repo`.

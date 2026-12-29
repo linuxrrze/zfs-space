@@ -7,7 +7,7 @@ version = "0.1.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
 authors = ["Marcel Ritter <marcel@linux-ng.de>"]
-repository = "https://github.com/linuxrrze/zfs-tools"
+repository = "https://github.com/linuxrrze/zfs-space"
 
 [profile.release]
 lto = "thin"

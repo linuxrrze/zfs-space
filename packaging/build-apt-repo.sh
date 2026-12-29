@@ -18,7 +18,7 @@ out=${2:?usage: $0 <dir-with-debs> <output-dir>}
 suite=${SUITE:-stable}
 comp=${COMPONENT:-main}
 read -r -a archs <<<"${ARCHS:-amd64 arm64}"
-repo_url=${REPO_URL:-https://linuxrrze.github.io/zfs-tools}
+repo_url=${REPO_URL:-https://linuxrrze.github.io/zfs-space}
 
 if [[ -z "${GPG_KEY_ID:-}" && "${UNSIGNED:-}" != 1 ]]; then
     echo "GPG_KEY_ID is not set (set UNSIGNED=1 for an unsigned test repository)" >&2
@@ -87,7 +87,7 @@ pre{background:#f4f4f4;padding:1rem;overflow-x:auto}@media(prefers-color-scheme:
 </head><body>
 <h1>zspace APT repository</h1>
 <p>ZFS space explorer and manager (CLI, terminal UI, desktop GUI).
-Source: <a href="https://github.com/linuxrrze/zfs-tools">github.com/linuxrrze/zfs-tools</a></p>
+Source: <a href="https://github.com/linuxrrze/zfs-space">github.com/linuxrrze/zfs-space</a></p>
 <pre>sudo curl -fsSLo /usr/share/keyrings/zspace-archive-keyring.gpg \\
     $repo_url/zspace-archive-keyring.gpg
 echo "deb [signed-by=/usr/share/keyrings/zspace-archive-keyring.gpg] $repo_url $suite $comp" \\
