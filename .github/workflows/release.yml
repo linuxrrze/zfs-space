@@ -1,19 +1,17 @@
 name: Release
 
-# Tag vX.Y.Z -> .debs for amd64/arm64 -> GitHub release -> signed APT repository on GitHub Pages.
-# "Run workflow" by hand only rebuilds and redeploys the APT repository from existing releases.
+# Tag vX.Y.Z -> .debs for amd64/arm64 -> GitHub release.
+# https://github.com/linuxrrze/deb-repos picks the .debs up from there for its APT repository.
 
 on:
   push:
     tags: ["v*"]
-  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
   deb:
-    if: github.event_name == 'push'
     strategy:
       matrix:
         include:
@@ -67,51 +65,3 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" debs/*.deb \
             --repo "$GITHUB_REPOSITORY" --title "zspace $GITHUB_REF_NAME" --generate-notes
-
-  apt-repo:
-    needs: release
-    # Also runs on manual dispatch, where `deb` and `release` are skipped.
-    if: ${{ !failure() && !cancelled() }}
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
-    steps:
-      - uses: actions/checkout@v4
-      - run: sudo apt-get install -y dpkg-dev
-      - name: Download the .debs of all releases
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          mkdir debs
-          for tag in $(gh release list --repo "$GITHUB_REPOSITORY" --limit 1000 --json tagName -q '.[].tagName'); do
-            gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern '*.deb' --dir debs --skip-existing
-          done
-          ls -l debs
-      - name: Import signing key
-        id: gpg
-        env:
-          APT_GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}
-        run: |
-          if [ -z "$APT_GPG_PRIVATE_KEY" ]; then
-            echo "::error::secret APT_GPG_PRIVATE_KEY is missing (see README, 'Releases and the APT repository')"
-            exit 1
-          fi
-          echo "$APT_GPG_PRIVATE_KEY" | gpg --batch --import
-          echo "key=$(gpg --list-secret-keys --with-colons | awk -F: '/^fpr/ {print $10; exit}')" >> "$GITHUB_OUTPUT"
-      - name: Build repository
-        env:
-          GPG_KEY_ID: ${{ steps.gpg.outputs.key }}
-          GPG_PASSPHRASE: ${{ secrets.APT_GPG_PASSPHRASE }}
-          REPO_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}
-        run: packaging/build-apt-repo.sh debs apt-repo
-      - uses: actions/configure-pages@v5
-      - uses: actions/upload-pages-artifact@v3
-        with:
-          path: apt-repo
-      - id: deploy
-        uses: actions/deploy-pages@v4

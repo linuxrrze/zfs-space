@@ -58,17 +58,25 @@ zspace destroy tank/scratch [-r]             # you have to type the dataset name
 
 ## Install
 
-From the APT repository (amd64, arm64):
+From the `zfs-space` APT repository of [deb-repos](https://github.com/linuxrrze/deb-repos) (amd64, arm64; empty until the first release):
 
 ```sh
-sudo curl -fsSLo /usr/share/keyrings/zspace-archive-keyring.gpg \
-    https://linuxrrze.github.io/zfs-space/zspace-archive-keyring.gpg
-echo "deb [signed-by=/usr/share/keyrings/zspace-archive-keyring.gpg] https://linuxrrze.github.io/zfs-space stable main" \
-    | sudo tee /etc/apt/sources.list.d/zspace.list
+sudo install -d -m 0755 /etc/apt/keyrings
+sudo curl -fsSLo /etc/apt/keyrings/deb-repos.asc https://linuxrrze.github.io/deb-repos/deb-repos.asc
+sudo tee /etc/apt/sources.list.d/zfs-space.sources <<EOF
+Types: deb
+URIs: mirror+https://linuxrrze.github.io/deb-repos/zfs-space/mirrors.txt
+Suites: stable
+Components: main
+Architectures: $(dpkg --print-architecture)
+Signed-By: /etc/apt/keyrings/deb-repos.asc
+EOF
 sudo apt update
 sudo apt install zspace       # CLI + terminal UI (servers)
-sudo apt install zspace-gui   # CLI + terminal UI + desktop GUI
+sudo apt install zspace-gui   # CLI + terminal UI + desktop GUI (instead of zspace)
 ```
+
+Or download a `.deb` from the [releases](https://github.com/linuxrrze/zfs-space/releases) and install it with `sudo apt install ./<file>.deb`.
 
 From source (current stable Rust):
 
@@ -114,27 +122,14 @@ One test is ignored by default because it needs OpenZFS and root (or passwordles
 cargo test -p zspace-core --test e2e_reclaim -- --ignored --nocapture
 ```
 
-## Releases and the APT repository
+## Releases
 
-Pushing a tag `vX.Y.Z` (matching the workspace version) runs `.github/workflows/release.yml`:
+Pushing a tag `vX.Y.Z` (matching the workspace version) runs `.github/workflows/release.yml`, which
 
 1. builds `zspace` and `zspace-gui` .debs for amd64 and arm64 on Ubuntu 22.04 (glibc 2.35, so they also install on Debian 12 and newer Ubuntu releases),
-2. attaches them to a GitHub release,
-3. rebuilds the APT repository from the .debs of **all** releases, signs it, and deploys it to GitHub Pages.
+2. attaches them to a GitHub release.
 
-One-time setup:
-
-```sh
-# signing key for the repository (no passphrase; or also set the APT_GPG_PASSPHRASE secret)
-gpg --batch --passphrase '' --quick-gen-key "zspace APT repository <marcel@linux-ng.de>" ed25519 sign 5y
-gpg --armor --export-secret-keys "zspace APT repository" | gh secret set APT_GPG_PRIVATE_KEY
-# serve GitHub Pages from Actions
-gh api -X POST repos/linuxrrze/zfs-space/pages -f build_type=workflow
-# the release runs on a tag; by default the github-pages environment only accepts the default branch
-gh api -X POST repos/linuxrrze/zfs-space/environments/github-pages/deployment-branch-policies -f name='v*' -f type=tag
-```
-
-Build the repository locally: `UNSIGNED=1 packaging/build-apt-repo.sh <dir-with-debs> apt-repo`.
+The APT repository is not part of this project: [deb-repos](https://github.com/linuxrrze/deb-repos) looks for new releases every 3 hours, then indexes and signs them. It ignores drafts and prereleases, and expects the .debs to be named `<package>_<version>_<arch>.deb`, as `cargo deb` does.
 
 ## License
 
