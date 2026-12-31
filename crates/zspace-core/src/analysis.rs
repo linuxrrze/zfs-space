@@ -2,7 +2,7 @@
 
 use serde::Serialize;
 
-use crate::model::Dataset;
+use crate::model::{Dataset, Pool, Props};
 
 /// The parts `used` is made of. Same order and colours in CLI, TUI and GUI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
@@ -103,6 +103,59 @@ impl Breakdown {
         });
         acc
     }
+}
+
+/// About how much more space the data would take without compression. Covers what
+/// `compressratio` covers: the dataset with its snapshots and descendants.
+pub fn compression_saved(p: &Props) -> u64 {
+    if p.compressratio > 1.0 {
+        (p.logicalused as f64 * (1.0 - 1.0 / p.compressratio)) as u64
+    } else {
+        0
+    }
+}
+
+/// Compression of a dataset: the setting and what it achieves.
+pub fn compression_text(p: &Props) -> String {
+    let setting = if p.compression.is_empty() { "?" } else { &p.compression };
+    let mut s = format!("compression {setting}   ratio {:.2}x", p.compressratio);
+    if p.refcompressratio > 0.0 {
+        s.push_str(&format!(" (own data {:.2}x)", p.refcompressratio));
+    }
+    let saved = compression_saved(p);
+    if saved > 0 {
+        s.push_str(&format!("   saves about {}", human(saved)));
+    }
+    s
+}
+
+/// Deduplication of a dataset: its setting, and the ratio, which only the pool has.
+pub fn dedup_text(p: &Props, pool: Option<&Pool>) -> String {
+    let setting = if p.dedup.is_empty() { "?" } else { &p.dedup };
+    let ratio = pool.map_or(String::new(), |x| format!("   whole pool {:.2}x", x.dedupratio));
+    format!("dedup {setting}{ratio}   copies {}", p.copies.max(1))
+}
+
+/// What a pool has to say about deduplication and block cloning beyond the ratio;
+/// empty when neither is in use.
+pub fn sharing_notes(p: &Pool, size: impl Fn(u64) -> String) -> Vec<String> {
+    let mut notes = Vec::new();
+    let limit = match p.dedup_table_quota.as_deref() {
+        Some(q @ ("auto" | "none")) => format!(", limit {q}"),
+        Some(q) => format!(", limit {}", q.parse().map(&size).unwrap_or_else(|_| q.into())),
+        None => String::new(),
+    };
+    if let Some(table) = p.dedup_table_size.filter(|t| *t > 0) {
+        notes.push(format!("dedup table {}{limit}", size(table)));
+    }
+    if let Some(saved) = p.bclonesaved.filter(|s| *s > 0) {
+        notes.push(format!(
+            "block cloning saves {} ({} stored)",
+            size(saved),
+            size(p.bcloneused.unwrap_or(0))
+        ));
+    }
+    notes
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

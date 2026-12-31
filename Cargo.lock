@@ -5661,7 +5661,7 @@ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 
 [[package]]
 name = "zspace"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "clap",
@@ -5673,7 +5673,7 @@ dependencies = [
 
 [[package]]
 name = "zspace-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -5683,7 +5683,7 @@ dependencies = [
 
 [[package]]
 name = "zspace-gui"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "eframe",
  "zspace-core",
@@ -5691,7 +5691,7 @@ dependencies = [
 
 [[package]]
 name = "zspace-tui"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "ratatui",
  "zspace-core",

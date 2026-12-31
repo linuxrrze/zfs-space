@@ -93,6 +93,11 @@ mod tests {
         let s = screen(&mut app);
         assert!(s.contains("home"), "{s}");
         assert!(s.contains("vol [vol]"), "{s}");
+        assert!(
+            s.contains("compression lz4   ratio 1.25x (own data 1.30x)   saves about 3.60G"),
+            "{s}"
+        );
+        assert!(s.contains("dedup off   whole pool 1.00x   copies 1"), "{s}");
 
         // home is the largest child, so it is selected first under the default sort.
         key(&mut app, KeyCode::Char('s'));

@@ -8,7 +8,8 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Instant;
 
 use eframe::egui::{self, Align2, Color32, FontId, Id, Rect, RichText, Sense, Stroke, StrokeKind, pos2, vec2};
-use zspace_core::analysis::{age, human, now, utc_stamp};
+use zspace_core::analysis::{age, compression_text, dedup_text, human, now, sharing_notes, utc_stamp};
+use zspace_core::model::pool_of;
 use zspace_core::{
     Breakdown, Category, Danger, Dataset, Finding, Kind, Level, LimitProp, Op, Pool, Preview, SnapSpec, SortKey,
     ZfsSource, model,
@@ -532,6 +533,13 @@ impl GuiApp {
                     human(p.size)
                 )),
             );
+            let mut notes = sharing_notes(p, human);
+            if p.dedupratio > 1.0 {
+                notes.insert(0, format!("dedup {:.2}x", p.dedupratio));
+            }
+            for n in notes {
+                ui.label(RichText::new(n).small());
+            }
             ui.add_space(4.0);
         }
         ui.separator();
@@ -739,6 +747,10 @@ impl GuiApp {
             self.limits_for = Some(d.name.clone());
         }
         let b = Breakdown::of(d);
+        let pool = self.data[self.host]
+            .as_ref()
+            .and_then(|h| pool_of(&h.pools, &d.name))
+            .cloned();
         ui.columns(2, |cols| {
             let ui = &mut cols[0];
             egui::Grid::new("breakdown").num_columns(3).show(ui, |ui| {
@@ -757,22 +769,19 @@ impl GuiApp {
             let p = &d.props;
             ui.add_space(6.0);
             ui.label(format!(
-                "available {}   referenced {}   logical {}   compression {:.2}x",
+                "available {}   referenced {}   logical {}",
                 human(p.available),
                 human(p.referenced),
-                human(p.logicalused),
-                p.compressratio
+                human(p.logicalused)
             ));
             if let Some(v) = p.volsize {
                 ui.label(format!("volume size {}", human(v)));
             }
-            if !p.compression.is_empty() {
-                ui.label(format!(
-                    "compression setting {}   copies {}",
-                    p.compression,
-                    p.copies.max(1)
-                ));
-            }
+            ui.label(compression_text(p))
+                .on_hover_text("The ratio includes snapshots and descendants; \"own data\" is the current data alone.");
+            ui.label(dedup_text(p, pool.as_ref())).on_hover_text(
+                "Deduplication is set per dataset, but ZFS measures its effect only for the whole pool.",
+            );
             if let Some(origin) = &p.origin {
                 ui.label(RichText::new(format!("clone of {origin}")).color(Color32::YELLOW));
             }

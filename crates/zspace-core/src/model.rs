@@ -57,6 +57,12 @@ pub struct Props {
     pub compression: String,
     /// Copies kept of every block; 0 when unknown.
     pub copies: u64,
+    /// Like `compressratio`, but only for the data this dataset references itself:
+    /// without descendants and older snapshots. 0 when unknown.
+    pub refcompressratio: f64,
+    /// Deduplication setting (`off`, `on`, `sha256,verify`, ...); empty when unknown.
+    /// What it achieves is only known for the whole pool: `Pool::dedupratio`.
+    pub dedup: String,
 }
 
 /// Properties requested from `zfs list`, in the column order of the `-H` output.
@@ -86,6 +92,8 @@ pub const LIST_PROPS: &[&str] = &[
     "logicalreferenced",
     "compression",
     "copies",
+    "refcompressratio",
+    "dedup",
 ];
 
 /// The first properties of `LIST_PROPS`: what zspace asked for before it looked at
@@ -151,6 +159,11 @@ impl Dataset {
         self.name.rsplit('/').next().unwrap_or(&self.name)
     }
 
+    /// Whether new blocks are deduplicated.
+    pub fn dedup_on(&self) -> bool {
+        !matches!(self.props.dedup.as_str(), "" | "off")
+    }
+
     pub fn find(&self, name: &str) -> Option<&Dataset> {
         if self.name == name {
             return Some(self);
@@ -188,7 +201,31 @@ pub struct Pool {
     /// Space of destroyed datasets and snapshots that is still being freed in the background.
     pub freeing: u64,
     pub leaked: u64,
+    /// Achieved by the deduplicated blocks of all datasets together; ZFS does not
+    /// keep this per dataset.
     pub dedupratio: f64,
+    /// On-disk size of the deduplication table; `None` before OpenZFS 2.3.
+    pub dedup_table_size: Option<u64>,
+    /// `auto`, `none` or a number of bytes; `None` before OpenZFS 2.3.
+    pub dedup_table_quota: Option<String>,
+    /// Space taken by cloned blocks (`cp --reflink`); `None` before OpenZFS 2.2.
+    pub bcloneused: Option<u64>,
+    /// Space the cloned blocks would take in addition without block cloning.
+    pub bclonesaved: Option<u64>,
+}
+
+impl Pool {
+    /// Whether the deduplication table has reached the size set for it.
+    pub fn dedup_table_full(&self) -> bool {
+        let quota = self.dedup_table_quota.as_ref().and_then(|q| q.parse::<u64>().ok());
+        matches!((self.dedup_table_size, quota), (Some(size), Some(quota)) if size >= quota)
+    }
+}
+
+/// The pool a dataset belongs to.
+pub fn pool_of<'a>(pools: &'a [Pool], dataset: &str) -> Option<&'a Pool> {
+    let name = dataset.split(['/', '@']).next()?;
+    pools.iter().find(|p| p.name == name)
 }
 
 /// Find a dataset by name in a forest of roots.

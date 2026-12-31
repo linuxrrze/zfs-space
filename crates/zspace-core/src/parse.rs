@@ -22,6 +22,19 @@ pub const POOL_PROPS: &[&str] = &[
     "freeing",
     "leaked",
     "dedupratio",
+    "dedup_table_size",
+    "dedup_table_quota",
+    "bcloneused",
+    "bclonesaved",
+];
+
+/// Pool properties that came with a later OpenZFS version. Older hosts are not asked
+/// for them, and their absence is normal.
+pub const POOL_PROPS_SINCE: &[(&str, (u32, u32))] = &[
+    ("dedup_table_size", (2, 3)),
+    ("dedup_table_quota", (2, 3)),
+    ("bcloneused", (2, 2)),
+    ("bclonesaved", (2, 2)),
 ];
 
 /// Major version of the JSON layout (`output_version.vers_major`) these parsers know.
@@ -45,6 +58,21 @@ fn num(key: &str, raw: &str) -> Result<u64, String> {
         .map_err(|_| bad(key, raw, "a whole number (was the output produced without -p?)"))
 }
 
+/// A ratio such as `1.25` or `1.25x`; 1 when not set.
+fn ratio(key: &str, raw: &str) -> Result<f64, String> {
+    if unset(raw) {
+        return Ok(1.0);
+    }
+    raw.trim_end_matches('x')
+        .parse()
+        .map_err(|_| bad(key, raw, "a ratio like 1.25"))
+}
+
+/// A setting with a word as value; empty when it does not apply.
+fn setting(raw: &str) -> String {
+    if unset(raw) { String::new() } else { raw.to_string() }
+}
+
 fn set_prop(p: &mut Props, key: &str, raw: &str) -> Result<(), String> {
     match key {
         "createtxg" => p.createtxg = num(key, raw)?,
@@ -64,15 +92,8 @@ fn set_prop(p: &mut Props, key: &str, raw: &str) -> Result<(), String> {
         "usedbyrefreservation" => p.usedbyrefreservation = num(key, raw)?,
         "logicalused" => p.logicalused = num(key, raw)?,
         "written" => p.written = num(key, raw)?,
-        "compressratio" => {
-            p.compressratio = if unset(raw) {
-                1.0
-            } else {
-                raw.trim_end_matches('x')
-                    .parse()
-                    .map_err(|_| bad(key, raw, "a ratio like 1.25"))?
-            }
-        }
+        "compressratio" => p.compressratio = ratio(key, raw)?,
+        "refcompressratio" => p.refcompressratio = ratio(key, raw)?,
         "quota" => p.quota = num(key, raw)?,
         "refquota" => p.refquota = num(key, raw)?,
         "reservation" => p.reservation = num(key, raw)?,
@@ -88,7 +109,8 @@ fn set_prop(p: &mut Props, key: &str, raw: &str) -> Result<(), String> {
         }
         "userrefs" => p.userrefs = num(key, raw)?,
         "logicalreferenced" => p.logicalreferenced = num(key, raw)?,
-        "compression" => p.compression = if unset(raw) { String::new() } else { raw.to_string() },
+        "compression" => p.compression = setting(raw),
+        "dedup" => p.dedup = setting(raw),
         "copies" => p.copies = num(key, raw)?,
         _ => {}
     }
@@ -226,11 +248,24 @@ fn pool_from(name: &str, get: impl Fn(&str) -> Option<String>) -> Result<Pool, E
         }
     };
     let dedupratio = match get("dedupratio") {
-        Some(raw) if !unset(&raw) => raw
-            .trim_end_matches('x')
-            .parse()
-            .map_err(|_| err(bad("dedupratio", &raw, "a ratio like 1.00")))?,
-        _ => 1.0,
+        Some(raw) => ratio("dedupratio", &raw).map_err(err)?,
+        None => 1.0,
+    };
+    let newer = |key: &str| -> Result<Option<u64>, Error> {
+        match get(key) {
+            Some(raw) if raw != "-" => num(key, &raw).map(Some).map_err(err),
+            _ => Ok(None),
+        }
+    };
+    let dedup_table_quota = match get("dedup_table_quota").as_deref() {
+        None | Some("" | "-") => None,
+        Some("none" | "0") => Some("none".to_string()),
+        Some("auto") => Some("auto".to_string()),
+        // `auto` is stored as the largest possible number.
+        Some(raw) => Some(match num("dedup_table_quota", raw).map_err(err)? {
+            u64::MAX => "auto".to_string(),
+            n => n.to_string(),
+        }),
     };
     Ok(Pool {
         name: name.to_string(),
@@ -244,6 +279,10 @@ fn pool_from(name: &str, get: impl Fn(&str) -> Option<String>) -> Result<Pool, E
         freeing: optional("freeing")?,
         leaked: optional("leaked")?,
         dedupratio,
+        dedup_table_size: newer("dedup_table_size")?,
+        dedup_table_quota,
+        bcloneused: newer("bcloneused")?,
+        bclonesaved: newer("bclonesaved")?,
     })
 }
 
@@ -461,7 +500,7 @@ mod tests {
         );
 
         let e = list_tsv("tank\tfilesystem\t1\n", LIST_PROPS).unwrap_err().to_string();
-        assert!(e.contains("expected 25 tab-separated columns, got 3"), "{e}");
+        assert!(e.contains("expected 27 tab-separated columns, got 3"), "{e}");
 
         let json = SYN_JSON.replacen("\"usedbysnapshots\"", "\"usedbysnaps\"", 1);
         let e = list_json(&json, LIST_PROPS).unwrap_err().to_string();
@@ -508,18 +547,73 @@ mod tests {
     }
 
     #[test]
+    fn dedup_and_cloning_of_pools() {
+        let pool = |tail: &str| {
+            let line = format!("tank\t1000\t250\t750\t-\t25\tONLINE\t-\t0\t0\t1.50\t{tail}\n");
+            pools_tsv(&line, POOL_PROPS).map(|mut p| p.remove(0))
+        };
+        let p = pool("64\t64\t100\t300").unwrap();
+        assert_eq!(
+            (p.dedup_table_size, p.bcloneused, p.bclonesaved),
+            (Some(64), Some(100), Some(300))
+        );
+        assert!(p.dedup_table_full());
+        for (raw, quota) in [("auto", "auto"), ("18446744073709551615", "auto"), ("0", "none")] {
+            let p = pool(&format!("64\t{raw}\t0\t0")).unwrap();
+            assert_eq!(p.dedup_table_quota.as_deref(), Some(quota));
+            assert!(!p.dedup_table_full());
+        }
+        let p = pool("-\t-\t-\t-").unwrap();
+        assert_eq!(
+            (p.dedup_table_size, p.dedup_table_quota, p.bclonesaved),
+            (None, None, None)
+        );
+        let e = pool("1.2G\tauto\t0\t0").unwrap_err().to_string();
+        assert!(e.contains("\"dedup_table_size\"") && e.contains("1.2G"), "{e}");
+
+        let json = r#"{"output_version":{"vers_major":0},"pools":{"tank":{"properties":{
+            "size":{"value":1000},"allocated":{"value":250},"free":{"value":750},"dedupratio":{"value":"1.50"},
+            "dedup_table_size":{"value":64},"dedup_table_quota":{"value":"auto"},
+            "bcloneused":{"value":100},"bclonesaved":{"value":300}}}}}"#;
+        let p = pools_json(json).unwrap().remove(0);
+        assert_eq!(
+            (p.dedupratio, p.dedup_table_size, p.bclonesaved),
+            (1.5, Some(64), Some(300))
+        );
+        assert_eq!(p.dedup_table_quota.as_deref(), Some("auto"));
+    }
+
+    #[test]
+    fn dedup_and_compression_of_datasets() {
+        let r = list_tsv(SYN_TSV, LIST_PROPS).unwrap();
+        let home = &r.iter().find(|r| r.name == "tank/home").unwrap().props;
+        assert_eq!((home.compressratio, home.refcompressratio), (1.25, 1.30));
+        assert_eq!((home.compression.as_str(), home.dedup.as_str()), ("lz4", "off"));
+        // The settings do not apply to snapshots, the ratios do.
+        let s1 = &r.iter().find(|r| r.name == "tank/home@s1").unwrap().props;
+        assert_eq!((s1.refcompressratio, s1.dedup.as_str()), (1.20, ""));
+    }
+
+    #[test]
     fn pools_without_optional_columns() {
         let p = pools_tsv("tank\t1000\t250\t750\n", &["name", "size", "allocated", "free"]).unwrap();
         assert_eq!((p[0].capacity, p[0].fragmentation), (25, None));
         assert_eq!(p[0].health, "UNKNOWN");
-        let p = pools_tsv("tank\t1000\t250\t750\t-\t25%\tDEGRADED\t64\t8\t0\t1.50x\n", POOL_PROPS).unwrap();
+        let p = pools_tsv(
+            "tank\t1000\t250\t750\t-\t25%\tDEGRADED\t64\t8\t0\t1.50x\n",
+            &POOL_PROPS[..11],
+        )
+        .unwrap();
         assert_eq!((p[0].capacity, p[0].fragmentation), (25, None));
         assert_eq!(p[0].health, "DEGRADED");
         assert_eq!((p[0].checkpoint, p[0].freeing, p[0].leaked), (64, 8, 0));
         assert!((p[0].dedupratio - 1.5).abs() < 1e-9);
-        let e = pools_tsv("tank\t1.8T\t250\t750\t-\t25\tONLINE\t-\t0\t0\t1.00\n", POOL_PROPS)
-            .unwrap_err()
-            .to_string();
+        let e = pools_tsv(
+            "tank\t1.8T\t250\t750\t-\t25\tONLINE\t-\t0\t0\t1.00\n",
+            &POOL_PROPS[..11],
+        )
+        .unwrap_err()
+        .to_string();
         assert!(
             e.contains("tank") && e.contains("\"size\"") && e.contains("1.8T"),
             "{e}"

@@ -19,16 +19,27 @@ Mark any set of snapshots to get the exact space that destroying them together w
 - **Reservations:** the unused part of a `refreservation` (typically a non-sparse volume) and of a `reservation`.
 - **Snapshots that cannot be destroyed:** those with holds (with their tags) and those that clones depend on. `zfs destroy -n` does not report these, so zspace checks them in every destroy preview and refuses before zfs does.
 - **Snapshot space:** per dataset, and summed per naming scheme (`autosnap_#-#-#_daily`) across datasets.
-- **Pool level:** a checkpoint that keeps deleted data, space still being freed in the background, leaked space, deduplication, and the gap between raw pool size and what datasets can use.
+- **Pool level:** a checkpoint that keeps deleted data, space still being freed in the background, leaked space, deduplication (also when it is on without finding duplicates, or its table has reached `dedup_table_quota`), block cloning, and the gap between raw pool size and what datasets can use.
 - **Settings that cost space:** `copies` above 1, and compression turned off.
 - **Limits:** pools at 80% or more, and quotas used to 90% or more.
+
+`zspace ratios` shows compression and deduplication, each where ZFS keeps it:
+
+| | per dataset | whole pool only |
+|---|---|---|
+| **compression** | setting `compression`; `compressratio` (with snapshots and descendants) and `refcompressratio` (current data alone); about how much it saves | – (see the pool's root dataset) |
+| **deduplication** | setting `dedup` | `dedupratio`; table size and `dedup_table_quota` (OpenZFS 2.3+) |
+| **block cloning** (`cp --reflink`) | – | space saved and stored (OpenZFS 2.2+) |
+
+The settings only affect newly written data, so a ratio can differ from what the current setting would achieve. The same values are in the details of the TUI and GUI, and `zspace pools` shows the pool-wide ones.
 
 Clones are marked in `zspace tree`, and `zspace snaps` shows what blocks each snapshot.
 
 ## Usage
 
 ```sh
-zspace pools                          # pools: size, allocation, fragmentation, health
+zspace pools                          # pools: size, allocation, fragmentation, dedup ratio, health
+zspace ratios [DATASET] [-d 1]        # compression, dedup and copies: settings and what they achieve
 zspace tree rpool -d 2 --sort snap    # dataset tree with breakdown bars
 zspace snaps tank/home --sort used    # snapshots: unique, written, referenced
 zspace reclaim tank/home@a%c          # bytes freed by destroying a..c (or tank/home@a,b)
@@ -109,6 +120,7 @@ zspace only runs the `zfs` and `zpool` commands and adapts to what it finds on e
 
 - OpenZFS 2.3 and newer are read through JSON output; older versions, and hosts where JSON turns out not to work, through tab-separated `-Hp` output.
 - A property an older `zfs` does not know is left out and shown as 0. If it is one zspace cannot work without (such as `used`), it stops with an "incompatible zfs" error.
+- Pool properties that came with OpenZFS 2.2 or 2.3 (block cloning, deduplication table) are only requested from hosts that have them, and left out elsewhere.
 - Whenever it falls back, or the tools and the kernel module report different versions, it prints a warning (CLI: on stderr; TUI and GUI: in the status line).
 - Output it cannot interpret is an error naming the dataset, property, value and ZFS version. It is never silently shown as 0.
 - A missing `zfs`, an unreachable ssh host and a `sudo` that asks for a password each get their own message.

@@ -41,6 +41,12 @@ pub enum FindingKind {
     Copies,
     Uncompressed,
     Dedup,
+    /// Deduplication is on but finds (almost) no duplicates.
+    DedupUseless,
+    /// The deduplication table has reached its size limit.
+    DedupTableFull,
+    /// Files share blocks through block cloning (`cp --reflink`).
+    BlockCloning,
     /// Snapshots across datasets that share a naming scheme.
     SnapshotGroup,
 }
@@ -164,7 +170,62 @@ fn pool_findings(p: &Pool, roots: &[Dataset], out: &mut Vec<Finding>) {
                 "deduplication ratio {:.2}x: datasets show more used space than the pool has allocated",
                 p.dedupratio
             ),
-            None,
+            p.dedup_table_size
+                .filter(|t| *t > 0)
+                .map(|t| format!("the deduplication table takes {}", human(t))),
+        );
+    } else {
+        let mut on: Vec<&str> = Vec::new();
+        for r in roots.iter().filter(|r| r.name == p.name) {
+            r.walk(&mut |d, _| {
+                if d.dedup_on() {
+                    on.push(&d.name);
+                }
+            });
+        }
+        if let Some(first) = on.first() {
+            add(
+                Level::Info,
+                FindingKind::DedupUseless,
+                0,
+                format!(
+                    "deduplication is on for {} (first: {first}) but the pool's ratio is only {:.2}x",
+                    plural(on.len(), "dataset", "datasets"),
+                    p.dedupratio
+                ),
+                Some(
+                    "it costs memory and speed on every write; `zfs set dedup=off` stops it for new data, existing \
+                     data stays as it is"
+                        .into(),
+                ),
+            );
+        }
+    }
+    if p.dedup_table_full() {
+        add(
+            Level::Warning,
+            FindingKind::DedupTableFull,
+            0,
+            format!(
+                "the deduplication table has reached its limit ({}): new unique blocks are not added to it",
+                human(p.dedup_table_size.unwrap_or(0))
+            ),
+            Some(format!(
+                "raise it with `zpool set dedup_table_quota=<size> {}`, or turn deduplication off",
+                p.name
+            )),
+        );
+    }
+    if let Some(saved) = p.bclonesaved.filter(|s| *s > 0) {
+        add(
+            Level::Info,
+            FindingKind::BlockCloning,
+            0,
+            format!(
+                "block cloning saves {}: files copied with reflinks share blocks, each counted in full in its dataset",
+                human(saved)
+            ),
+            Some("deleting one of the copies frees only what no other copy uses".into()),
         );
     }
     if let Some(root) = roots.iter().find(|r| r.name == p.name) {
@@ -416,7 +477,7 @@ mod tests {
         let roots = build_tree(list_tsv(include_str!("../tests/fixtures/findings_list.tsv"), LIST_PROPS).unwrap());
         // 600G raw, 85% full, a 5G checkpoint, 2G still being freed.
         let line = format!(
-            "pond\t{}\t{}\t{}\t12\t85\tONLINE\t{}\t{}\t0\t1.00\n",
+            "pond\t{}\t{}\t{}\t12\t85\tONLINE\t{}\t{}\t0\t1.00\t0\tauto\t0\t0\n",
             600 * G,
             510 * G,
             90 * G,
@@ -482,6 +543,42 @@ mod tests {
             !all.iter()
                 .any(|f| matches!(f.kind, FindingKind::Leaked | FindingKind::Dedup))
         );
+    }
+
+    #[test]
+    fn dedup_and_block_cloning() {
+        let (mut pools, mut roots) = pond();
+        let kinds = |pools: &[Pool], roots: &[Dataset]| -> Vec<Finding> {
+            let mut all = findings(pools, roots);
+            all.retain(|f| {
+                use FindingKind::*;
+                matches!(f.kind, Dedup | DedupUseless | DedupTableFull | BlockCloning)
+            });
+            all
+        };
+        assert!(kinds(&pools, &roots).is_empty());
+
+        let db = roots[0].children.iter_mut().find(|d| d.name == "pond/db").unwrap();
+        db.props.dedup = "sha256,verify".into();
+        let all = kinds(&pools, &roots);
+        let f = one(&all, FindingKind::DedupUseless, "pond");
+        assert!(f.message.contains("1 dataset (first: pond/db)") && f.message.contains("1.00x"));
+
+        pools[0].dedupratio = 1.5;
+        pools[0].dedup_table_size = Some(2 * G);
+        pools[0].dedup_table_quota = Some((2 * G).to_string());
+        pools[0].bclonesaved = Some(7 * G);
+        let all = kinds(&pools, &roots);
+        assert_eq!(all.len(), 3, "{all:?}");
+        assert_eq!(one(&all, FindingKind::DedupTableFull, "pond").level, Level::Warning);
+        assert!(
+            one(&all, FindingKind::Dedup, "pond")
+                .hint
+                .as_ref()
+                .unwrap()
+                .contains("2.00G")
+        );
+        assert!(one(&all, FindingKind::BlockCloning, "pond").message.contains("7.00G"));
     }
 
     #[test]

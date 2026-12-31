@@ -1,6 +1,6 @@
 //! Plain-text output for the CLI.
 
-use zspace_core::analysis::{age, bar_cells, human, now};
+use zspace_core::analysis::{age, bar_cells, compression_saved, human, now, sharing_notes};
 use zspace_core::{Breakdown, Category, Dataset, Finding, Hold, Kind, Level, Owner, Pool, Preview, SortKey, ZfsSource};
 
 const BAR: usize = 24;
@@ -75,19 +75,20 @@ pub fn host_header(hosts: &[String], src: &ZfsSource) {
 
 pub fn pools(pools: &[Pool], f: Fmt) {
     println!(
-        "{:<16} {:>8} {:>8} {:>8} {:>5} {:>4}  HEALTH",
-        "POOL", "SIZE", "ALLOC", "FREE", "FRAG", "CAP"
+        "{:<16} {:>8} {:>8} {:>8} {:>5} {:>4} {:>6}  HEALTH",
+        "POOL", "SIZE", "ALLOC", "FREE", "FRAG", "CAP", "DEDUP"
     );
     for p in pools {
         let frag = p.fragmentation.map(|x| format!("{x}%")).unwrap_or("-".into());
         println!(
-            "{:<16} {:>8} {:>8} {:>8} {:>5} {:>3}%  {}",
+            "{:<16} {:>8} {:>8} {:>8} {:>5} {:>3}% {:>5.2}x  {}",
             p.name,
             f.size(p.size),
             f.size(p.allocated),
             f.size(p.free),
             frag,
             p.capacity,
+            p.dedupratio,
             p.health
         );
         let mut notes = Vec::new();
@@ -100,9 +101,7 @@ pub fn pools(pools: &[Pool], f: Fmt) {
         if p.leaked > 0 {
             notes.push(format!("{} leaked", f.size(p.leaked)));
         }
-        if p.dedupratio >= 1.05 {
-            notes.push(format!("dedup {:.2}x", p.dedupratio));
-        }
+        notes.extend(sharing_notes(p, |b| f.size(b)));
         if !notes.is_empty() {
             println!("  └ {}", notes.join(", "));
         }
@@ -159,6 +158,88 @@ pub fn tree(roots: &[Dataset], max_depth: Option<usize>, sort: SortKey, f: Fmt) 
         go(r, 0, r.props.used, max_depth, sort, f);
     }
     println!("\n{}", f.legend());
+}
+
+fn or_dash(s: &str) -> &str {
+    if s.is_empty() { "-" } else { s }
+}
+
+/// A ratio, or `-` when the host did not report it.
+fn ratio(r: f64) -> String {
+    if r > 0.0 { format!("{r:.2}x") } else { "-".into() }
+}
+
+pub fn ratios(pools: &[Pool], roots: &[Dataset], max_depth: Option<usize>, sort: SortKey, f: Fmt) {
+    for p in pools {
+        let mut line = vec![format!("pool {}: dedup ratio {:.2}x", p.name, p.dedupratio)];
+        line.extend(sharing_notes(p, |b| f.size(b)));
+        println!("{}", line.join(", "));
+    }
+    println!(
+        "\n{:<44} {:>8} {:>8} {:>8} {:>7} {:>7}  {:<11} {:<13} COPIES",
+        "NAME", "USED", "LOGICAL", "SAVED", "RATIO", "OWN", "COMPRESSION", "DEDUP"
+    );
+    fn go(d: &Dataset, depth: usize, max: Option<usize>, sort: SortKey, f: Fmt) {
+        let p = &d.props;
+        println!(
+            "{:<44} {:>8} {:>8} {:>8} {:>7} {:>7}  {:<11} {:<13} {}",
+            format!(
+                "{}{}{}",
+                "  ".repeat(depth),
+                if depth == 0 { &d.name } else { d.short_name() },
+                if d.kind == Kind::Volume { " [vol]" } else { "" }
+            ),
+            f.size(p.used),
+            f.size(p.logicalused),
+            f.size(compression_saved(p)),
+            ratio(p.compressratio),
+            ratio(p.refcompressratio),
+            or_dash(&p.compression),
+            or_dash(&p.dedup),
+            p.copies.max(1)
+        );
+        if max.is_some_and(|m| depth >= m) {
+            return;
+        }
+        let mut kids: Vec<&Dataset> = d.children.iter().collect();
+        sort.sort(&mut kids);
+        for c in kids {
+            go(c, depth + 1, max, sort, f);
+        }
+    }
+    let mut roots: Vec<&Dataset> = roots.iter().collect();
+    sort.sort(&mut roots);
+    for r in roots {
+        go(r, 0, max_depth, sort, f);
+    }
+    println!(
+        "\nRATIO and SAVED (about) are compression only and include snapshots and descendants; OWN is the dataset's\n\
+         current data alone. DEDUP is the setting; ZFS measures its effect only for the whole pool."
+    );
+}
+
+pub fn ratios_json(host: &str, pools: &[Pool], roots: &[Dataset], max_depth: Option<usize>) -> serde_json::Value {
+    let mut rows = Vec::new();
+    for r in roots {
+        r.walk(&mut |d, depth| {
+            if max_depth.is_some_and(|m| depth > m) {
+                return;
+            }
+            let p = &d.props;
+            rows.push(serde_json::json!({
+                "name": d.name,
+                "used": p.used,
+                "logicalused": p.logicalused,
+                "compression_saved": compression_saved(p),
+                "compressratio": p.compressratio,
+                "refcompressratio": p.refcompressratio,
+                "compression": p.compression,
+                "dedup": p.dedup,
+                "copies": p.copies,
+            }));
+        });
+    }
+    serde_json::json!({ "host": host, "pools": pools, "datasets": rows })
 }
 
 /// Order of the `snaps` table.

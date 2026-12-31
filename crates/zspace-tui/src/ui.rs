@@ -5,7 +5,8 @@ use ratatui::layout::{Constraint, Flex, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, Cell, Clear, Paragraph, Row, Table, Wrap};
-use zspace_core::analysis::{age, bar_cells, elapsed, human, now};
+use zspace_core::analysis::{age, bar_cells, compression_text, dedup_text, elapsed, human, now, sharing_notes};
+use zspace_core::model::pool_of;
 use zspace_core::{Breakdown, Category, Danger, Kind, Level, LimitProp};
 
 use crate::app::{App, Modal, Reclaim};
@@ -43,7 +44,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     let [header, main, detail, footer] = Layout::vertical([
         Constraint::Length(2),
         Constraint::Min(5),
-        Constraint::Length(8),
+        Constraint::Length(if app.snaps.is_some() { 8 } else { 10 }),
         Constraint::Length(1),
     ])
     .areas(f.area());
@@ -187,15 +188,24 @@ fn draw_detail(f: &mut Frame, app: &App, area: Rect) {
     let b = Breakdown::of(d);
     f.render_widget(Paragraph::new(breakdown_lines(&b, d.props.used)), left);
     let p = &d.props;
+    let pool = pool_of(app.pools(), &d.name);
+    let mut dedup = dedup_text(p, pool);
+    // Room for these is only on the pool's own dataset, where they belong.
+    if let Some(pool) = pool.filter(|x| x.name == d.name) {
+        for note in sharing_notes(pool, human) {
+            dedup.push_str(&format!("   {note}"));
+        }
+    }
     let mut lines = vec![
         Line::from(format!(
-            "used {}   avail {}   refer {}   logical {}   compress {:.2}x",
+            "used {}   avail {}   refer {}   logical {}",
             human(p.used),
             human(p.available),
             human(p.referenced),
-            human(p.logicalused),
-            p.compressratio
+            human(p.logicalused)
         )),
+        Line::from(compression_text(p)),
+        Line::from(dedup),
         Line::from(format!(
             "quota {}   refquota {}   reservation {}   refreservation {}",
             limit(p.quota),
@@ -204,14 +214,13 @@ fn draw_detail(f: &mut Frame, app: &App, area: Rect) {
             limit(p.refreservation)
         )),
         Line::from(format!(
-            "{} snapshots, {} written since the last one",
+            "{} snapshots, {} written since the last one{}",
             d.snapshots.len(),
-            human(p.written)
+            human(p.written),
+            p.volsize
+                .map_or(String::new(), |v| format!("   volume size {}", human(v)))
         )),
     ];
-    if let Some(v) = p.volsize {
-        lines.push(Line::from(format!("volume size {}", human(v))));
-    }
     if let Some(origin) = &p.origin {
         lines.push(Line::from(format!("clone of {origin}")).yellow());
     }

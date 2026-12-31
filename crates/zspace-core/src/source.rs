@@ -115,6 +115,14 @@ pub fn argv(parts: &[&str]) -> Vec<String> {
     parts.iter().map(|s| s.to_string()).collect()
 }
 
+/// The OpenZFS version a newer pool property came with.
+fn since(prop: &str) -> Option<(u32, u32)> {
+    parse::POOL_PROPS_SINCE
+        .iter()
+        .find(|(p, _)| *p == prop)
+        .map(|(_, v)| *v)
+}
+
 /// The property name from zfs's `bad property list: invalid property 'x'`.
 fn invalid_property(stderr: &str) -> Option<&str> {
     let rest = stderr.split_once("invalid property '")?.1;
@@ -272,6 +280,7 @@ impl ZfsSource {
         tail: &[&str],
     ) -> Result<(String, Vec<&'static str>, bool), Error> {
         self.probe()?;
+        let version = self.version();
         loop {
             let cols: Vec<&'static str> = {
                 let unsupported = self.unsupported.lock().unwrap();
@@ -279,6 +288,7 @@ impl ZfsSource {
                     .iter()
                     .copied()
                     .filter(|p| !unsupported.contains(&format!("{tool}:{p}")))
+                    .filter(|p| tool != "zpool" || since(p).is_none_or(|v| version.is_some_and(|have| have >= v)))
                     .collect()
             };
             let json = self.uses_json();
@@ -309,6 +319,9 @@ impl ZfsSource {
                     )));
                 }
                 self.unsupported.lock().unwrap().push(format!("{tool}:{prop}"));
+                if tool == "zpool" && since(prop).is_some() {
+                    continue;
+                }
                 self.warn(format!(
                     "`{tool} list` does not know the property {prop:?} ({}); it is shown as 0",
                     self.describe()
@@ -623,7 +636,7 @@ mod tests {
             .on(&["zfs", "list"], "tank\tfilesystem\tgarbage\n");
         let e = ZfsSource::new(Box::new(mock)).tree(None).unwrap_err().to_string();
         assert!(
-            e.contains("expected 25 tab-separated columns") && e.contains("zfs-2.1.5-1 on mock"),
+            e.contains("expected 27 tab-separated columns") && e.contains("zfs-2.1.5-1 on mock"),
             "{e}"
         );
     }
@@ -642,6 +655,29 @@ mod tests {
             e.contains("no \"reclaim\" line") && e.contains("would destroy tank/home@s1"),
             "{e}"
         );
+    }
+
+    #[test]
+    fn newer_pool_properties_are_only_asked_where_known() {
+        let row = "tank\t1000\t250\t750\t-\t25\tONLINE\t-\t0\t0\t1.00";
+        for (version, tail, asked, not) in [
+            ("zfs-2.1.5-1\n", "", "dedupratio", "bclone"),
+            ("zfs-2.2.6-1\n", "\t10\t20", "bclonesaved", "dedup_table"),
+        ] {
+            let mock = Arc::new(
+                MockExec::new()
+                    .on(&["zfs", "version"], version)
+                    .on(&["zpool", "list"], &format!("{row}{tail}\n")),
+            );
+            let src = ZfsSource::new(Box::new(mock.clone()));
+            let p = src.pools().unwrap().remove(0);
+            assert_eq!(p.bclonesaved, (!tail.is_empty()).then_some(20));
+            assert_eq!(p.dedup_table_size, None);
+            let calls = list_calls(&mock);
+            assert_eq!(calls.len(), 1, "{calls:?}");
+            assert!(calls[0].contains(asked) && !calls[0].contains(not), "{calls:?}");
+            assert!(src.take_warnings().is_empty());
+        }
     }
 
     #[test]

@@ -58,10 +58,21 @@ struct Confirm {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Pools with size, allocation and health.
+    /// Pools with size, allocation, deduplication ratio and health.
     Pools,
     /// Dataset tree with a breakdown of where space goes.
     Tree {
+        /// Start at this dataset (default: all pools).
+        dataset: Option<String>,
+        /// Maximum depth below the start.
+        #[arg(short, long)]
+        depth: Option<usize>,
+        #[arg(short, long, value_enum, default_value = "used")]
+        sort: Sort,
+    },
+    /// Compression, deduplication and copies: the settings and what they achieve.
+    /// Deduplication ratio and block cloning exist only for a whole pool.
+    Ratios {
         /// Start at this dataset (default: all pools).
         dataset: Option<String>,
         /// Maximum depth below the start.
@@ -233,6 +244,23 @@ fn run(cli: Cli) -> Result<()> {
                 } else {
                     print::host_header(&cli.hosts, &src);
                     print::tree(&roots, *depth, (*sort).into(), fmt);
+                }
+            }
+        }
+        Cmd::Ratios { dataset, depth, sort } => {
+            for src in connect(&cli)? {
+                let roots = src.tree(dataset.as_deref())?;
+                let mut pools = src.pools()?;
+                pools.retain(|p| {
+                    roots
+                        .iter()
+                        .any(|r| model::pool_of(std::slice::from_ref(p), &r.name).is_some())
+                });
+                if cli.json {
+                    print::json(&print::ratios_json(&src.host(), &pools, &roots, *depth))?;
+                } else {
+                    print::host_header(&cli.hosts, &src);
+                    print::ratios(&pools, &roots, *depth, (*sort).into(), fmt);
                 }
             }
         }
