@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::Instant;
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::widgets::TableState;
@@ -24,6 +25,7 @@ pub enum Msg {
         result: Result<u64, String>,
     },
     Previewed {
+        task: u64,
         host: usize,
         ops: Vec<Op>,
         result: Result<Vec<Preview>, String>,
@@ -48,7 +50,14 @@ pub enum Modal {
         scope: String,
         findings: Vec<Finding>,
     },
-    Busy(String),
+    /// Waiting for the answer of `task`. Esc abandons it: a late answer is ignored,
+    /// except that of a change, which goes on and is reported when done.
+    Busy {
+        text: String,
+        since: Instant,
+        task: u64,
+        change: bool,
+    },
     Input {
         title: String,
         buffer: String,
@@ -86,7 +95,8 @@ pub struct App {
     pub sources: Vec<Arc<ZfsSource>>,
     pub host: usize,
     pub data: Vec<Option<HostData>>,
-    pub loading: Vec<bool>,
+    /// Since when each host is being read.
+    pub loading: Vec<Option<Instant>>,
     /// Dataset names from the top level down to the one whose children are listed.
     pub path: Vec<String>,
     pub table: TableState,
@@ -95,6 +105,7 @@ pub struct App {
     pub modal: Modal,
     pub status: String,
     pub quit: bool,
+    task: u64,
     tx: Sender<Msg>,
     pub rx: Receiver<Msg>,
 }
@@ -107,7 +118,7 @@ impl App {
             sources,
             host: 0,
             data: (0..n).map(|_| None).collect(),
-            loading: vec![false; n],
+            loading: vec![None; n],
             path: Vec::new(),
             table: TableState::default().with_selected(Some(0)),
             sort: SortKey::Used,
@@ -115,6 +126,7 @@ impl App {
             modal: Modal::None,
             status: String::new(),
             quit: false,
+            task: 0,
             tx,
             rx,
         };
@@ -125,7 +137,7 @@ impl App {
     }
 
     pub fn load(&mut self, host: usize) {
-        self.loading[host] = true;
+        self.loading[host] = Some(Instant::now());
         let src = self.sources[host].clone();
         let tx = self.tx.clone();
         std::thread::spawn(move || {
@@ -196,7 +208,7 @@ impl App {
     pub fn handle_msg(&mut self, msg: Msg) {
         match msg {
             Msg::Loaded { host, result } => {
-                self.loading[host] = false;
+                self.loading[host] = None;
                 let warnings = self.sources[host].take_warnings();
                 if !warnings.is_empty() {
                     self.status = format!("warning: {}", warnings.join("; "));
@@ -219,7 +231,8 @@ impl App {
                     };
                 }
             }
-            Msg::Previewed { host, ops, result } => {
+            Msg::Previewed { task: id, .. } if !matches!(self.modal, Modal::Busy { task, .. } if task == id) => {}
+            Msg::Previewed { host, ops, result, .. } => {
                 self.modal = match result {
                     Ok(previews) => {
                         let danger = ops.iter().map(Op::danger).max().unwrap_or(Danger::Normal);
@@ -238,7 +251,10 @@ impl App {
                 match result {
                     Ok(s) => {
                         self.status = s;
-                        self.modal = Modal::None;
+                        // Unless it was hidden and something else is open by now.
+                        if matches!(self.modal, Modal::Busy { change: true, .. }) {
+                            self.modal = Modal::None;
+                        }
                     }
                     Err(e) => self.modal = Modal::Message(e),
                 }
@@ -274,8 +290,10 @@ impl App {
         }
         match std::mem::replace(&mut self.modal, Modal::None) {
             Modal::None => {}
-            Modal::Busy(s) => {
-                self.modal = Modal::Busy(s);
+            busy @ Modal::Busy { .. } => {
+                if key.code != KeyCode::Esc {
+                    self.modal = busy;
+                }
                 return;
             }
             Modal::Help | Modal::Message(_) | Modal::Why { .. } => return,
@@ -378,6 +396,9 @@ impl App {
             KeyCode::Char('q') => self.quit = true,
             KeyCode::Char('?') => self.modal = Modal::Help,
             KeyCode::Char('w') => self.modal = self.why(),
+            KeyCode::F(5) | KeyCode::Char('R') if self.loading[self.host].is_some() => {
+                self.status = "still loading; a busy host with many snapshots can take minutes".into();
+            }
             KeyCode::F(5) | KeyCode::Char('R') => {
                 self.load(self.host);
                 self.status = "refreshing…".into();
@@ -593,9 +614,21 @@ impl App {
         self.preview(vec![op]);
     }
 
+    /// Show the waiting popup and return the number its answer has to carry.
+    fn busy(&mut self, text: String, change: bool) -> u64 {
+        self.task += 1;
+        self.modal = Modal::Busy {
+            text,
+            since: Instant::now(),
+            task: self.task,
+            change,
+        };
+        self.task
+    }
+
     fn preview(&mut self, ops: Vec<Op>) {
         let host = self.host;
-        self.modal = Modal::Busy("collecting preview…".into());
+        let task = self.busy(format!("collecting preview from {}…", self.sources[host].host()), false);
         let src = self.sources[host].clone();
         let tx = self.tx.clone();
         std::thread::spawn(move || {
@@ -604,12 +637,17 @@ impl App {
                 .map(|o| o.preview(&src))
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(|e| e.to_string());
-            let _ = tx.send(Msg::Previewed { host, ops, result });
+            let _ = tx.send(Msg::Previewed {
+                task,
+                host,
+                ops,
+                result,
+            });
         });
     }
 
     fn apply(&mut self, host: usize, ops: Vec<Op>) {
-        self.modal = Modal::Busy("applying…".into());
+        self.busy(format!("applying on {}…", self.sources[host].host()), true);
         let src = self.sources[host].clone();
         let tx = self.tx.clone();
         std::thread::spawn(move || {

@@ -166,6 +166,14 @@ pub fn human(bytes: u64) -> String {
     format!("{s}{}", UNITS[i])
 }
 
+/// `42s` or `3m05s`: how long something has been running.
+pub fn elapsed(d: std::time::Duration) -> String {
+    match d.as_secs() {
+        s @ 0..60 => format!("{s}s"),
+        s => format!("{}m{:02}s", s / 60, s % 60),
+    }
+}
+
 /// Coarse age like `3d`, `5h`, `2mo`, `1y` from a unix timestamp.
 pub fn age(creation: i64, now: i64) -> String {
     let s = (now - creation).max(0);

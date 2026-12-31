@@ -5,6 +5,7 @@ mod treemap;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::Instant;
 
 use eframe::egui::{self, Align2, Color32, FontId, Id, Rect, RichText, Sense, Stroke, StrokeKind, pos2, vec2};
 use zspace_core::analysis::{age, human, now, utc_stamp};
@@ -34,6 +35,11 @@ pub fn run(sources: Vec<Arc<ZfsSource>>, sudo: bool, focus: Option<String>) -> R
     .map_err(|e| e.to_string())
 }
 
+/// How long something has been running, for the user waiting for it.
+fn waited(since: Instant) -> String {
+    zspace_core::analysis::elapsed(since.elapsed())
+}
+
 fn color(c: Category) -> Color32 {
     let (r, g, b) = c.rgb();
     Color32::from_rgb(r, g, b)
@@ -50,6 +56,7 @@ enum Msg {
         result: Result<HostData, String>,
     },
     Connected {
+        task: u64,
         result: Result<Arc<ZfsSource>, String>,
     },
     Reclaim {
@@ -57,6 +64,7 @@ enum Msg {
         result: Result<u64, String>,
     },
     Previewed {
+        task: u64,
         host: usize,
         ops: Vec<Op>,
         result: Result<Vec<Preview>, String>,
@@ -70,7 +78,14 @@ enum Msg {
 enum Dialog {
     None,
     Error(String),
-    Busy(String),
+    /// Waiting for the answer of `task`. Closing the dialog abandons it: a late answer is
+    /// ignored, except that of a change, which goes on and is reported when done.
+    Busy {
+        text: String,
+        since: Instant,
+        task: u64,
+        change: bool,
+    },
     Confirm {
         host: usize,
         ops: Vec<Op>,
@@ -121,7 +136,8 @@ struct GuiApp {
     sources: Vec<Arc<ZfsSource>>,
     host: usize,
     data: Vec<Option<HostData>>,
-    loading: Vec<bool>,
+    /// Since when each host is being read.
+    loading: Vec<Option<Instant>>,
     /// Dataset whose children the treemap shows; `None` = all pools.
     focus: Option<String>,
     selected: Option<String>,
@@ -136,6 +152,7 @@ struct GuiApp {
     limits: [String; 4],
     limits_for: Option<String>,
     dialog: Dialog,
+    task: u64,
     status: String,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
@@ -151,7 +168,7 @@ impl GuiApp {
             sources,
             host: 0,
             data: (0..n).map(|_| None).collect(),
-            loading: vec![false; n],
+            loading: vec![None; n],
             focus: None,
             selected: None,
             sort: SortKey::Used,
@@ -165,6 +182,7 @@ impl GuiApp {
             limits: Default::default(),
             limits_for: None,
             dialog: Dialog::None,
+            task: 0,
             status: String::new(),
             tx,
             rx,
@@ -185,8 +203,25 @@ impl GuiApp {
         });
     }
 
+    /// Show the waiting dialog and return the number its answer has to carry.
+    fn busy(&mut self, text: String, change: bool) -> u64 {
+        self.task += 1;
+        self.dialog = Dialog::Busy {
+            text,
+            since: Instant::now(),
+            task: self.task,
+            change,
+        };
+        self.task
+    }
+
+    /// Whether the waiting dialog of this task is still open.
+    fn waits_for(&self, id: u64) -> bool {
+        matches!(self.dialog, Dialog::Busy { task, .. } if task == id)
+    }
+
     fn load(&mut self, host: usize) {
-        self.loading[host] = true;
+        self.loading[host] = Some(Instant::now());
         let src = self.sources[host].clone();
         self.spawn(move || {
             let result = (|| {
@@ -211,7 +246,7 @@ impl GuiApp {
     fn handle(&mut self, msg: Msg) {
         match msg {
             Msg::Loaded { host, result } => {
-                self.loading[host] = false;
+                self.loading[host] = None;
                 let warnings = self.sources[host].take_warnings();
                 if !warnings.is_empty() {
                     self.status = format!("warning: {}", warnings.join("; "));
@@ -233,11 +268,13 @@ impl GuiApp {
                     Err(e) => self.dialog = Dialog::Error(format!("{}: {e}", self.sources[host].host())),
                 }
             }
-            Msg::Connected { result } => match result {
+            Msg::Connected { task, .. } | Msg::Previewed { task, .. } if !self.waits_for(task) => {}
+            Msg::Connected { result, .. } => match result {
                 Ok(src) => {
+                    self.dialog = Dialog::None;
                     self.sources.push(src);
                     self.data.push(None);
-                    self.loading.push(false);
+                    self.loading.push(None);
                     let h = self.sources.len() - 1;
                     self.switch_host(h);
                     self.load(h);
@@ -252,7 +289,7 @@ impl GuiApp {
                     };
                 }
             }
-            Msg::Previewed { host, ops, result } => {
+            Msg::Previewed { host, ops, result, .. } => {
                 self.dialog = match result {
                     Ok(previews) => {
                         let danger = ops.iter().map(Op::danger).max().unwrap_or(Danger::Normal);
@@ -271,7 +308,10 @@ impl GuiApp {
                 match result {
                     Ok(s) => {
                         self.status = s;
-                        self.dialog = Dialog::None;
+                        // Unless it was hidden and something else is open by now.
+                        if matches!(self.dialog, Dialog::Busy { change: true, .. }) {
+                            self.dialog = Dialog::None;
+                        }
                     }
                     Err(e) => self.dialog = Dialog::Error(e),
                 }
@@ -303,7 +343,7 @@ impl GuiApp {
             return;
         }
         let host = self.host;
-        self.dialog = Dialog::Busy("collecting preview…".into());
+        let task = self.busy(format!("collecting preview from {}…", self.sources[host].host()), false);
         let src = self.sources[host].clone();
         self.spawn(move || {
             let result = ops
@@ -311,12 +351,17 @@ impl GuiApp {
                 .map(|o| o.preview(&src))
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(|e| e.to_string());
-            Msg::Previewed { host, ops, result }
+            Msg::Previewed {
+                task,
+                host,
+                ops,
+                result,
+            }
         });
     }
 
     fn apply(&mut self, host: usize, ops: Vec<Op>) {
-        self.dialog = Dialog::Busy("applying…".into());
+        self.busy(format!("applying on {}…", self.sources[host].host()), true);
         let src = self.sources[host].clone();
         self.spawn(move || {
             let result = ops
@@ -417,21 +462,25 @@ impl GuiApp {
                 let target = self.new_host.trim().to_string();
                 let sudo = self.sudo;
                 self.new_host.clear();
-                self.dialog = Dialog::Busy(format!("connecting to {target}…"));
+                let task = self.busy(format!("connecting to {target}…"), false);
                 self.spawn(move || {
+                    // Only see whether the host answers; reading it can take minutes.
                     let result = ZfsSource::connect(Some(&target), sudo)
-                        .map(Arc::new)
+                        .and_then(|s| s.probe().map(|_| Arc::new(s)))
                         .map_err(|e| e.to_string());
-                    // Fail early if the host does not answer.
-                    let result = result.and_then(|s| s.pools().map(|_| s).map_err(|e| e.to_string()));
-                    Msg::Connected { result }
+                    Msg::Connected { task, result }
                 });
             }
-            if ui.button("⟳ Refresh").clicked() {
+            let loading = self.loading[self.host];
+            if ui
+                .add_enabled(loading.is_none(), egui::Button::new("⟳ Refresh"))
+                .clicked()
+            {
                 self.load(self.host);
             }
-            if self.loading[self.host] {
+            if let Some(since) = loading {
                 ui.spinner();
+                ui.weak(waited(since));
             }
             ui.separator();
             for c in Category::ALL {
@@ -530,8 +579,8 @@ impl GuiApp {
         let (rect, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
         let painter = ui.painter_at(rect);
         if tiles.is_empty() {
-            let msg = if self.loading[self.host] {
-                "loading…"
+            let msg = if self.loading[self.host].is_some() {
+                "loading… (minutes on a busy host with many snapshots)"
             } else {
                 "nothing to show"
             };
@@ -936,13 +985,19 @@ impl GuiApp {
         let mut apply = None;
         match &mut self.dialog {
             Dialog::None => {}
-            Dialog::Busy(msg) => {
-                egui::Modal::new(Id::unique("busy")).show(ctx, |ui| {
+            Dialog::Busy {
+                text, since, change, ..
+            } => {
+                let r = egui::Modal::new(Id::unique("busy")).show(ctx, |ui| {
                     ui.horizontal(|ui| {
                         ui.spinner();
-                        ui.label(msg.as_str());
+                        ui.label(text.as_str());
+                        ui.weak(waited(*since));
                     });
+                    ui.button(if *change { "Continue in background" } else { "Cancel" })
+                        .clicked()
                 });
+                close = r.inner;
             }
             Dialog::Error(msg) => {
                 let r = egui::Modal::new(Id::unique("error")).show(ctx, |ui| {

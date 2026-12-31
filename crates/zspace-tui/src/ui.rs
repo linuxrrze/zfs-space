@@ -5,7 +5,7 @@ use ratatui::layout::{Constraint, Flex, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, Cell, Clear, Paragraph, Row, Table, Wrap};
-use zspace_core::analysis::{age, bar_cells, human, now};
+use zspace_core::analysis::{age, bar_cells, elapsed, human, now};
 use zspace_core::{Breakdown, Category, Danger, Kind, Level, LimitProp};
 
 use crate::app::{App, Modal, Reclaim};
@@ -89,8 +89,9 @@ fn draw_header(f: &mut Frame, app: &App, area: Rect) {
     };
     spans.push(Span::styled(path, Style::new().bold()));
     spans.push(Span::raw(format!(" │ sort: {}", app.sort.label())));
-    if app.loading[app.host] {
-        spans.push(Span::styled("  loading…", Style::new().fg(Color::Yellow)));
+    if let Some(since) = app.loading[app.host] {
+        let text = format!("  loading… {}", elapsed(since.elapsed()));
+        spans.push(Span::styled(text, Style::new().fg(Color::Yellow)));
     }
     let pools: Vec<String> = app
         .pools()
@@ -148,8 +149,8 @@ fn draw_datasets(f: &mut Frame, app: &mut App, area: Rect) {
     )
     .header(Row::new(["NAME", "USED", "DATA", "SNAP", "CHILD", "", "SNAPS"]).bold())
     .row_highlight_style(Style::new().add_modifier(Modifier::REVERSED))
-    .block(Block::bordered().title(if empty && app.loading[app.host] {
-        " loading… "
+    .block(Block::bordered().title(if empty && app.loading[app.host].is_some() {
+        " loading… (minutes on a busy host with many snapshots) "
     } else {
         " datasets "
     }));
@@ -373,8 +374,21 @@ fn draw_modal(f: &mut Frame, app: &App) {
                 height,
             );
         }
-        Modal::Message(m) => popup(f, "error", Text::from(format!("{m}\n\n(any key)")).red(), 70, 8),
-        Modal::Busy(m) => popup(f, "working", Text::from(m.as_str()), 40, 3),
+        Modal::Message(m) => popup(f, "error", Text::from(format!("{m}\n\n(any key)")).red(), 70, 12),
+        Modal::Busy {
+            text, since, change, ..
+        } => {
+            let esc = if *change {
+                "Esc = continue in background"
+            } else {
+                "Esc = cancel"
+            };
+            let lines = vec![
+                Line::from(format!("{text} {}", elapsed(since.elapsed()))),
+                Line::from(esc).dark_gray(),
+            ];
+            popup(f, "working", Text::from(lines), 60, 4)
+        }
         Modal::Input { title, buffer, .. } => popup(
             f,
             title,

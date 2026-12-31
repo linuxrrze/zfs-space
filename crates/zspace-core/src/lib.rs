@@ -51,6 +51,11 @@ pub enum Error {
 }
 
 impl Error {
+    /// The host did not answer, so asking it again right away is pointless.
+    pub fn is_unreachable(&self) -> bool {
+        matches!(self, Error::Connect { .. })
+    }
+
     pub fn not_installed(program: &str, host: &str) -> Error {
         let hint = match program {
             "zfs" | "zpool" => ": is OpenZFS installed there and in PATH? (Debian/Ubuntu: package zfsutils-linux)",

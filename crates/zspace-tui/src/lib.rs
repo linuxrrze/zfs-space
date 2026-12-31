@@ -120,6 +120,26 @@ mod tests {
     }
 
     #[test]
+    fn cancelled_preview_does_not_pop_up_later() {
+        let mut app = app();
+        key(&mut app, KeyCode::Enter);
+        key(&mut app, KeyCode::Char('s'));
+        key(&mut app, KeyCode::Char('d'));
+        let s = screen(&mut app);
+        assert!(
+            s.contains("collecting preview from mock") && s.contains("Esc = cancel"),
+            "{s}"
+        );
+        key(&mut app, KeyCode::Char('x'));
+        assert!(screen(&mut app).contains("collecting preview"), "only Esc cancels");
+        key(&mut app, KeyCode::Esc);
+        let msg = app.rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        app.handle_msg(msg);
+        let s = screen(&mut app);
+        assert!(!s.contains("y = apply") && !s.contains("collecting"), "{s}");
+    }
+
+    #[test]
     fn why_popup_blocked_snapshots_and_refused_destroy() {
         const G: u64 = 1 << 30;
         let pools = format!(

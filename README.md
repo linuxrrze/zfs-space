@@ -94,6 +94,15 @@ cargo install --path crates/zspace --features gui   # + GUI
 | `crates/zspace-gui` | eframe/egui desktop GUI |
 | `crates/zspace` | the `zspace` binary (clap CLI); features `tui` (default) and `gui` |
 
+## Remote hosts
+
+zspace runs the system `ssh`, so your `~/.ssh/config`, keys, agent and known hosts apply. It has to log in without asking for anything: check with `ssh <host> true`.
+
+- If the login takes longer than 60 seconds (20 for the network connection), zspace gives up and says why, for example because a key agent waits for a PIN or a shared connection (`ControlMaster`) is stuck.
+- Once logged in, a `zfs` or `zpool` command may take as long as it needs, which can be minutes on a busy host with many snapshots. Only a connection that has been dead for two minutes is dropped.
+- The TUI and GUI open at once and read all hosts in parallel, showing how long each has been loading. Connecting (GUI) and previews can be cancelled; a change that is being applied can continue in the background.
+- If the connection is lost while a change is running, the error says that you need to check whether it was carried out.
+
 ## Compatibility with ZFS versions
 
 zspace only runs the `zfs` and `zpool` commands and adapts to what it finds on each host:

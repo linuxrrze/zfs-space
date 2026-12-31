@@ -1,7 +1,7 @@
 //! Reading pools and datasets from one host.
 
 use crate::Error;
-use crate::exec::{Executor, LocalExec, SshExec};
+use crate::exec::{Executor, LocalExec, SshExec, diagnose};
 use crate::model::{Dataset, Hold, LIST_PROPS, Owner, Pool, build_tree};
 use crate::names;
 use crate::parse;
@@ -103,7 +103,8 @@ const ESSENTIAL: &[&str] = &["name", "type", "used", "size", "allocated", "free"
 pub struct ZfsSource {
     exec: Box<dyn Executor>,
     json: AtomicBool,
-    versions: parse::Versions,
+    /// `None` until the host has answered `zfs version`.
+    versions: Mutex<Option<parse::Versions>>,
     /// Properties the host's tools rejected, as `zfs:written` / `zpool:fragmentation`.
     unsupported: Mutex<Vec<String>>,
     /// (message, already handed out)
@@ -129,52 +130,68 @@ fn is_usage_error(stderr: &str) -> bool {
 }
 
 impl ZfsSource {
-    /// Detect the ZFS version; JSON output is used from OpenZFS 2.3 on.
-    ///
-    /// This never fails: when `zfs version` cannot run, the first real query
-    /// reports why (zfs missing, host unreachable, ...).
+    /// Runs nothing yet: the host is first contacted by the first query.
     pub fn new(exec: Box<dyn Executor>) -> ZfsSource {
+        ZfsSource {
+            exec,
+            json: AtomicBool::new(false),
+            versions: Mutex::default(),
+            unsupported: Mutex::default(),
+            warnings: Mutex::default(),
+        }
+    }
+
+    /// Detect the ZFS version before the first query; JSON output is used from
+    /// OpenZFS 2.3 on. Fails when the host does not answer or has no zfs, and then
+    /// tries again on the next query. Anything else is left for the query to report.
+    pub fn probe(&self) -> Result<(), Error> {
+        // Held while asking, so that parallel queries do not all ask.
+        let mut versions = self.versions.lock().unwrap();
+        if versions.is_some() {
+            return Ok(());
+        }
         // `zfs version` exits non-zero when the kernel module is not loaded but
         // still prints the tools' version, so the exit status is not checked.
-        let probe = exec.run(&argv(&["zfs", "version"]), false).ok();
-        let versions = probe
+        let a = argv(&["zfs", "version"]);
+        let probe = match self.exec.run(&a, false) {
+            Ok(out) if out.status == 127 => return Err(diagnose(&self.host(), &a, &out)),
+            Ok(out) => Some(out),
+            Err(e @ (Error::Connect { .. } | Error::NotInstalled { .. })) => return Err(e),
+            Err(_) => None,
+        };
+        let v = probe
             .as_ref()
             .map(|o| parse::zfs_versions(&o.stdout))
             .unwrap_or_default();
-        let json = versions.userland.is_some_and(|v| v >= (2, 3));
-        let src = ZfsSource {
-            exec,
-            json: AtomicBool::new(json),
-            versions,
-            unsupported: Mutex::default(),
-            warnings: Mutex::default(),
-        };
-        let v = &src.versions;
+        self.json
+            .store(v.userland.is_some_and(|v| v >= (2, 3)), Ordering::Relaxed);
         if let (Some(user), Some(kmod)) = (v.userland, v.kmod)
             && user != kmod
         {
-            src.warn(format!(
+            self.warn(format!(
                 "the zfs tools and the kernel module have different versions ({}); output may be incomplete until \
                  the module is reloaded or the host is rebooted",
                 v.text
             ));
         }
         if let Some(o) = probe.filter(|o| o.status == 0 && v.userland.is_none()) {
-            src.warn(format!(
+            self.warn(format!(
                 "cannot read the zfs version from {:?}; assuming an old version",
                 o.stdout.lines().next().unwrap_or_default()
             ));
         }
-        src
+        *versions = Some(v);
+        Ok(())
     }
 
-    /// Local host, or `[user@]host` over ssh.
+    /// Local host, or `[user@]host` over ssh. Only checks the name; the host is
+    /// contacted by the first query.
     pub fn connect(host: Option<&str>, sudo: bool) -> Result<ZfsSource, Error> {
         let exec: Box<dyn Executor> = match host {
             None | Some("localhost") | Some("local") => Box::new(LocalExec { sudo }),
             Some(h) => {
                 names::validate_host(h)?;
-                Box::new(SshExec { target: h.into(), sudo })
+                Box::new(SshExec::new(h, sudo))
             }
         };
         Ok(ZfsSource::new(exec))
@@ -186,10 +203,12 @@ impl ZfsSource {
 
     /// Version of the command-line tools, when `zfs version` reported one.
     pub fn version(&self) -> Option<(u32, u32)> {
-        self.versions.userland
+        let _ = self.probe();
+        self.versions.lock().unwrap().as_ref()?.userland
     }
 
     pub fn uses_json(&self) -> bool {
+        let _ = self.probe();
         self.json.load(Ordering::Relaxed)
     }
 
@@ -216,10 +235,9 @@ impl ZfsSource {
 
     /// "zfs 2.4.1 on host", for error messages.
     fn describe(&self) -> String {
-        if self.versions.text.is_empty() {
-            format!("unknown zfs version on {}", self.host())
-        } else {
-            format!("{} on {}", self.versions.text, self.host())
+        match self.versions.lock().unwrap().as_ref() {
+            Some(v) if !v.text.is_empty() => format!("{} on {}", v.text, self.host()),
+            _ => format!("unknown zfs version on {}", self.host()),
         }
     }
 
@@ -253,6 +271,7 @@ impl ZfsSource {
         props: &[&'static str],
         tail: &[&str],
     ) -> Result<(String, Vec<&'static str>, bool), Error> {
+        self.probe()?;
         loop {
             let cols: Vec<&'static str> = {
                 let unsupported = self.unsupported.lock().unwrap();
@@ -368,8 +387,10 @@ impl ZfsSource {
 
     /// Run a read-only dry run; retry with sudo when plain access is denied.
     pub fn dry_run(&self, a: &[String]) -> Result<String, Error> {
+        self.probe()?;
         match self.exec.run_ok(a, false) {
             Ok(out) => Ok(out),
+            Err(e) if e.is_unreachable() => Err(e),
             Err(e) => self.exec.run_ok(a, true).map_err(|_| e),
         }
     }
@@ -555,6 +576,7 @@ mod tests {
         let src = ZfsSource::new(Box::new(
             MockExec::new().on(&["zfs", "version"], "zfs-2.4.1-1\nzfs-kmod-2.2.6-1\n"),
         ));
+        src.probe().unwrap();
         let w = src.take_warnings();
         assert!(
             w[0].contains("different versions") && w[0].contains("zfs-kmod-2.2.6-1"),
@@ -569,6 +591,7 @@ mod tests {
         let src = ZfsSource::new(Box::new(
             MockExec::new().on(&["zfs", "version"], "zfs-2.4.1-1\nzfs-kmod-2.4.1-1\n"),
         ));
+        src.probe().unwrap();
         assert!(src.take_warnings().is_empty());
         let src = ZfsSource::new(Box::new(MockExec::new().fail(
             &["zfs", "version"],
@@ -576,7 +599,7 @@ mod tests {
             2,
             "unrecognized command 'version'\n",
         )));
-        assert!(src.take_warnings().is_empty() && !src.uses_json());
+        assert!(!src.uses_json() && src.take_warnings().is_empty());
     }
 
     #[test]
@@ -662,5 +685,47 @@ mod tests {
         let owners = src.owners("tank/home", OwnerKind::User).unwrap();
         assert_eq!(owners[0].name, "alice", "largest first");
         assert_eq!((owners[0].used, owners[0].quota, owners[1].quota), (4096, 8192, 0));
+    }
+
+    /// Unreachable until `up` is set.
+    #[derive(Default)]
+    struct Flaky {
+        up: AtomicBool,
+        calls: Mutex<u32>,
+    }
+
+    impl Executor for Flaky {
+        fn run(&self, argv: &[String], _: bool) -> Result<crate::exec::Output, Error> {
+            *self.calls.lock().unwrap() += 1;
+            if !self.up.load(Ordering::Relaxed) {
+                return Err(Error::Connect {
+                    host: self.host(),
+                    detail: "no route to host".into(),
+                });
+            }
+            MockExec::new()
+                .on(&["zfs", "version"], "zfs-2.1.5-1\n")
+                .on(&["zfs", "list"], SYN_TSV)
+                .run(argv, false)
+        }
+
+        fn host(&self) -> String {
+            "nas".into()
+        }
+    }
+
+    #[test]
+    fn unreachable_host_is_asked_once_per_query_and_can_come_back() {
+        let exec = Arc::new(Flaky::default());
+        let src = ZfsSource::new(Box::new(exec.clone()));
+        assert_eq!(*exec.calls.lock().unwrap(), 0, "nothing runs before the first query");
+        assert!(src.tree(None).unwrap_err().is_unreachable());
+        assert_eq!(*exec.calls.lock().unwrap(), 1);
+        let spec = SnapSpec::parse("s1").unwrap();
+        assert!(src.reclaim("tank/home", &spec).unwrap_err().is_unreachable());
+        assert_eq!(*exec.calls.lock().unwrap(), 2, "no second try with sudo");
+        exec.up.store(true, Ordering::Relaxed);
+        assert_eq!(src.tree(None).unwrap()[0].name, "tank");
+        assert_eq!(src.version(), Some((2, 1)));
     }
 }
