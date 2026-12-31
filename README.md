@@ -129,7 +129,7 @@ Pushing a tag `vX.Y.Z` (matching the workspace version) runs `.github/workflows/
 1. builds `zspace` and `zspace-gui` .debs for amd64 and arm64 on Ubuntu 22.04 (glibc 2.35, so they also install on Debian 12 and newer Ubuntu releases),
 2. attaches them to a GitHub release.
 
-The APT repository is not part of this project: [deb-repos](https://github.com/linuxrrze/deb-repos) looks for new releases every 3 hours, then indexes and signs them. It ignores drafts and prereleases, and expects the .debs to be named `<package>_<version>_<arch>.deb`, as `cargo deb` does.
+The APT repository is not part of this project: [deb-repos](https://github.com/linuxrrze/deb-repos) indexes and signs new releases. The release workflow starts it with the secret `DEB_REPOS_TOKEN` (a fine-grained token for `linuxrrze/deb-repos` with only *Actions: read and write*); without it, deb-repos finds the release itself within about 3 hours. It ignores drafts and prereleases, and expects the .debs to be named `<package>_<version>_<arch>.deb`, as `cargo deb` does.
 
 ## License
 
